@@ -149,6 +149,8 @@ class ScoringCfg(_Strict):
     weights: WeightsCfg = Field(default_factory=WeightsCfg)
     cross_source_bonus: float = 1.0
     summary_threshold: float = 6.0
+    # Write key points on their own for stories scoring >= summary_threshold. Off: only when you tap Key points
+    auto_summaries: bool = True
     top_story_importance: int = 8
     summary_language: str = "English"
     calibration_mode: bool = True

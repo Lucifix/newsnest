@@ -209,3 +209,18 @@ def test_subscriber_articles_show_a_lock_and_keep_their_place(client):
         return p.index('id="item-1"') < p.index('id="item-2"')
     assert paid_first(before) == paid_first(page)
     assert '<a href="/go/1"' in page
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_auto_summaries_switch_skips_only_the_summary_step(conn, cfg, monkeypatch, on):
+    import newsnest.ai_steps as steps
+    ran = []
+    monkeypatch.setattr(steps.AIClient, "create", classmethod(lambda cls, c, k: AIClient(c, k, fake_client(answer()))))
+    monkeypatch.setattr(steps, "run_scoring", lambda *a, **k: ran.append("scoring") or {})
+    monkeypatch.setattr(steps, "run_labeling", lambda *a, **k: ran.append("events"))
+    monkeypatch.setattr(steps, "run_summaries", lambda *a, **k: ran.append("summaries"))
+    monkeypatch.setattr(steps, "_maybe_proposal", lambda *a, **k: ran.append("proposal"))
+    cfg.scoring.auto_summaries = on
+    out = steps.run_ai_steps(conn, cfg, notifier=None)
+    assert ran == (["scoring", "events", "summaries", "proposal"] if on else ["scoring", "events", "proposal"])
+    assert (out["summaries"] == "off") is not on

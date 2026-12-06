@@ -1518,6 +1518,7 @@ async def settings_action(action: str, request: Request):
             data.setdefault("digest", {})["min_final"] = float(form["min_final"])
             data["budget"]["daily_usd"] = float(form["daily_usd"])
             data["scoring"]["summary_language"] = form["summary_language"].strip() or "English"
+            data["scoring"]["auto_summaries"] = form.get("auto_summaries") == "on"
             section_map(data, "feed")["auto_read_on_scroll"] = form.get("auto_read_on_scroll") == "on"
             _write_drift_enabled(data, form.get("follow_lately") == "on")
             if "country" in form:

@@ -102,7 +102,8 @@ whole line: to get fewer watch stories but not fewer gadget stories, split the l
 
 Stories scoring 6 or more also get **key points**: the AI reads the full article and writes a one-line
 summary, a few bullets and whether the full article is worth your time. Any other story gets them when
-you tap *Key points*.
+you tap *Key points*. To have the AI only rank stories, turn off *Write key points on their own* in
+Settings → General: then key points are written only when you tap the button.
 
 > 💸 **Cost control:** a daily budget (default $0.50) caps what the AI may spend. Scoring uses a small,
 > cheap model; the rare bigger jobs, like suggesting changes to your interests, use a stronger one.
