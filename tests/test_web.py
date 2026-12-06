@@ -103,6 +103,9 @@ def test_settings_menu_and_general_autosave(client, env):
     assert "The desktop front page only marks what you open." in page   # where the switch does not apply
     text = (env.config / "config.yaml").read_text(encoding="utf-8")
     assert "min_final: 4.5" in text and "daily_usd: 0.75" in text
+    # the key-points switch was left off: scoring stays, automatic key points stop
+    assert "auto_summaries: false" in text and 'role="switch" name="auto_summaries" checked' not in page
+    assert "For stories scored 6 or more. Off: only when you tap Key points." in page
     # a bad value comes back as an error on the same page
     r = client.post("/settings/general", data={"min_final": "x", "daily_usd": "1", "summary_language": ""}, follow_redirects=False)
     assert r.headers["location"].startswith("/settings/general?error=")

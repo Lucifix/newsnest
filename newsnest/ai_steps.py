@@ -40,7 +40,7 @@ def run_ai_steps(conn: sqlite3.Connection, cfg: Config, notifier: Notifier, forc
     steps = [
         ("scoring", lambda: run_scoring(conn, cfg, ai, force=force)),
         ("events", lambda: run_labeling(conn, cfg, ai)),
-        ("summaries", lambda: run_summaries(conn, cfg, ai)),
+        ("summaries", lambda: run_summaries(conn, cfg, ai) if cfg.scoring.auto_summaries else "off"),
         ("proposal", lambda: _maybe_proposal(conn, cfg, ai)),
     ]
     for name, step in steps:

@@ -192,6 +192,8 @@ scoring:
   # "for you" angle, and whether the full article is worth reading). Any other card has a
   # "Get key points" button that writes them on demand (about $0.0003 per tap).
   summary_threshold: 6.0
+  # false: no key points are written on their own; scoring still runs, and the button still works.
+  auto_summaries: true
   # Items with importance >= this go to "Top stories" whatever the topic.
   top_story_importance: 8
   # Language of the summaries.
