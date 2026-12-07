@@ -1498,9 +1498,9 @@ async def settings_action(action: str, request: Request):
         elif action == "watch_remove":
             remove_where(section_list(data, "watches"), lambda w: w.get("name") == form["name"])
         elif action == "keywords":
-            data.setdefault("prefilter", {})
-            data["prefilter"]["mute_keywords"] = _lines(form.get("mute", ""))
-            data["prefilter"]["must_show_keywords"] = _lines(form.get("must_show", ""))
+            prefilter = section_map(data, "prefilter")
+            prefilter["mute_keywords"] = _lines(form.get("mute", ""))
+            prefilter["must_show_keywords"] = _lines(form.get("must_show", ""))
         elif action == "repo_add":
             section_list(data, "github_releases", "repos").append(form["repo"].strip())
             gh = data["github_releases"]
@@ -1510,15 +1510,18 @@ async def settings_action(action: str, request: Request):
             repos = section_list(data, "github_releases", "repos")
             remove_where(repos, lambda r: r == form["repo"])
         elif action == "threshold":
-            data.setdefault("digest", {})["min_final"] = float(form["min_final"])
+            section_map(data, "digest")["min_final"] = float(form["min_final"])
         elif action == "calibration_toggle":
-            data["scoring"]["calibration_mode"] = not data["scoring"].get("calibration_mode", False)
+            scoring = section_map(data, "scoring")
+            scoring["calibration_mode"] = not scoring.get("calibration_mode", False)
         elif action == "general":
-            data["scoring"]["calibration_mode"] = form.get("calibration_mode") == "on"
-            data.setdefault("digest", {})["min_final"] = float(form["min_final"])
-            data["budget"]["daily_usd"] = float(form["daily_usd"])
-            data["scoring"]["summary_language"] = form["summary_language"].strip() or "English"
-            data["scoring"]["auto_summaries"] = form.get("auto_summaries") == "on"
+            # Any of these sections can be missing from a config.yaml (they all have defaults): create, don't index
+            scoring = section_map(data, "scoring")
+            scoring["calibration_mode"] = form.get("calibration_mode") == "on"
+            section_map(data, "digest")["min_final"] = float(form["min_final"])
+            section_map(data, "budget")["daily_usd"] = float(form["daily_usd"])
+            scoring["summary_language"] = form["summary_language"].strip() or "English"
+            scoring["auto_summaries"] = form.get("auto_summaries") == "on"
             section_map(data, "feed")["auto_read_on_scroll"] = form.get("auto_read_on_scroll") == "on"
             _write_drift_enabled(data, form.get("follow_lately") == "on")
             if "country" in form:

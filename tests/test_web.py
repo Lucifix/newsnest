@@ -1015,3 +1015,29 @@ def test_check_now_fetches_the_feed_once(client, env, monkeypatch):
     monkeypatch.setattr(runner, "fetch_now", real_fetch_now)
     with runner._tick_lock:
         assert "fetching right now" in runner.fetch_now("theverge")["error"]
+
+
+def test_general_settings_save_when_config_lacks_optional_sections(env, monkeypatch):
+    """A hand-written or older config.yaml can leave out budget, scoring, digest and prefilter (all have
+    defaults): saving General and the keyword lists creates them instead of failing with "Not saved: 'budget'"."""
+    from ruamel.yaml import YAML
+    monkeypatch.setenv("NEWSNEST_SCHEDULER", "off")
+    path = env.config / "config.yaml"
+    yaml = YAML()
+    data = yaml.load(path.read_text())
+    for key in ("budget", "scoring", "digest", "prefilter"):
+        data.pop(key, None)
+    with path.open("w") as f:
+        yaml.dump(data, f)
+    from newsnest.config import load_config
+    from newsnest.web import app
+    with TestClient(app) as client:
+        r = client.post("/settings/general", follow_redirects=False,
+                        data={"min_final": "6", "daily_usd": "1.25", "summary_language": "German"})
+        assert "saved=general" in r.headers["location"], r.headers["location"]
+        r = client.post("/settings/keywords", follow_redirects=False,
+                        data={"mute": "crypto", "must_show": ""})
+        assert "error" not in r.headers["location"], r.headers["location"]
+    cfg = load_config(env.config).config
+    assert cfg.budget.daily_usd == 1.25 and cfg.digest.min_final == 6 and cfg.scoring.summary_language == "German"
+    assert cfg.prefilter.mute_keywords == ["crypto"]
