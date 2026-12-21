@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from newsnest.ai import AIClient
 from newsnest.config import Source
 from newsnest.db import connect, migrate
-from newsnest.events import active_events_text, normalize_label, run_labeling
+from newsnest.events import HUB_MIN_ARTICLES, active_events_text, drop_hubs, normalize_label, run_labeling
 from newsnest.feed import build_feed
 from newsnest.models import Item
 from newsnest.pipeline import ingest
@@ -139,3 +139,26 @@ def test_backlog_labelling_labels_old_scored_items_and_reuses_labels(db, cfg):
     assert run_labeling(db, cfg, ai) == {"labelled": 0}  # nothing left; no extra call
     assert len(ai.client.messages.calls) == 1
     assert ids  # keep flake quiet
+
+
+def test_an_item_about_no_event_is_asked_once(db, cfg):
+    add(db, cfg, "a", "Ten ways to clean an oven")
+    db.execute("UPDATE items SET score_status='scored'")
+    ai = AIClient(cfg, db, fake_client(labelling_handler({"oven": "none"})))
+    for _ in range(2):
+        assert run_labeling(db, cfg, ai) == {"labelled": 0}
+    assert len(ai.client.messages.calls) == 1
+
+
+@pytest.mark.parametrize("articles, per_story, dropped", [
+    (HUB_MIN_ARTICLES, 1, True),        # every article its own story: nothing in common
+    (HUB_MIN_ARTICLES, 2, False),       # a real event: headlines match in pairs
+    (HUB_MIN_ARTICLES - 1, 1, False)])  # too few to tell
+def test_a_label_that_joins_unrelated_articles_is_dropped(db, cfg, articles, per_story, dropped):
+    ids = [add(db, cfg, "abcde"[n % 5], f"word{n}x thing{n}y place{n}z") for n in range(articles)]
+    for n, item in enumerate(ids):
+        story = db.execute("SELECT story_id FROM items WHERE id = ?", (ids[n - n % per_story],)).fetchone()[0]
+        db.execute("UPDATE items SET event = 'hub', story_id = ? WHERE id = ?", (story, item))
+    assert db.execute("SELECT COUNT(DISTINCT story_id) FROM items").fetchone()[0] == -(-articles // per_story)
+    assert drop_hubs(db) == int(dropped)
+    assert db.execute("SELECT COUNT(*) FROM items WHERE event = 'hub'").fetchone()[0] == (0 if dropped else articles)

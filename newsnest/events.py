@@ -42,6 +42,11 @@ NOT_EVENT_RE = re.compile(
 BACKLOG_BATCH = 30
 MAX_TRIES = 3
 
+# Outlets word an event's headlines alike, so the headline matcher has joined many of its articles into shared
+# stories. A label with nearly one story per article is a topic or a non-answer, not an event.
+HUB_MIN_ARTICLES = 25
+HUB_STORY_SHARE = 0.8
+
 # Part of the (cached) scoring instructions; also used by the backlog labeller
 EVENT_RULES = """\
 - event: a short label for the real-world event or story the item is about, lowercase ASCII words \
@@ -51,7 +56,8 @@ joined by hyphens, at most 5 words, e.g. "php2shell-vulnerability", "tesla-q3-ea
 PHP flaw, but "cybersecurity" or "politics" are topics and wrong. If the item is about an event \
 listed in <active_events>, or about the same event as another item of this batch, use that exact \
 label, whatever language or angle the article has. Only invent a new label when the item is about \
-something new. Items with nothing in common with any other article still get their own label."""
+something new. An event only one article covers still gets its own label. If the item is about no \
+particular event (advice, a promotion, an opinion, a portrait), the label is "none"."""
 
 LABEL_ONLY_SYSTEM = """\
 You label news items with the real-world event they are about, so that articles from different \
@@ -61,7 +67,9 @@ For every item return its id and an event label: lowercase ASCII words joined by
 5 words, e.g. "php2shell-vulnerability", "tesla-q3-earnings". The label identifies THAT event, \
 not a topic ("cybersecurity" is wrong). If the item is about an event listed in <active_events>, or \
 about the same event as another item of this batch, use that exact label, whatever the language or \
-angle. Only invent a new label when the item is about something new. Return one entry per item."""
+angle. Only invent a new label when the item is about something new. If the item is about no \
+particular event (advice, a promotion, an opinion, a portrait), the label is "none". Return one entry \
+per item."""
 
 LABEL_SCHEMA = {
     "type": "object",
@@ -97,9 +105,22 @@ def active_events_text(conn: sqlite3.Connection) -> str:
     return "\n".join(labels) or "(none yet)"
 
 
+def drop_hubs(conn: sqlite3.Connection) -> int:
+    """Takes the label off articles it joined without their having anything in common (see HUB_STORY_SHARE)."""
+    hubs = conn.execute(
+        """SELECT event, COUNT(*) AS n, COUNT(DISTINCT story_id) AS stories FROM items
+           WHERE event IS NOT NULL GROUP BY event HAVING n >= ? AND stories >= n * ?""",
+        (HUB_MIN_ARTICLES, HUB_STORY_SHARE)).fetchall()
+    for r in hubs:
+        log.info("event label %s dropped: %d articles about %d different stories", r["event"], r["n"], r["stories"])
+        conn.execute("UPDATE items SET event = NULL, event_tries = ? WHERE event = ?", (MAX_TRIES, r["event"]))
+    return len(hubs)
+
+
 def run_labeling(conn: sqlite3.Connection, cfg: Config, ai: AIClient, max_batches: int = 5) -> dict:
     """Label scored items that have no event yet (articles scored before events existed, or a label
     Claude left empty). Oldest first, so earlier articles define the labels later ones reuse."""
+    drop_hubs(conn)
     since = iso(utcnow() - ACTIVE_WINDOW)
     labelled = 0
     for _ in range(max_batches):
@@ -132,6 +153,8 @@ def run_labeling(conn: sqlite3.Connection, cfg: Config, ai: AIClient, max_batche
             raise
         for r in rows:
             label = answers.get(r["id"])
-            conn.execute("UPDATE items SET event = ?, event_tries = event_tries + 1 WHERE id = ?", (label, r["id"]))
+            no_event = label is None and r["id"] in answers  # an answer, not a missing one: not asked again
+            conn.execute("UPDATE items SET event = ?, event_tries = ? + event_tries WHERE id = ?",
+                         (label, MAX_TRIES if no_event else 1, r["id"]))
             labelled += 1 if label else 0
     return {"labelled": labelled}
