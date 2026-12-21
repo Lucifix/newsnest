@@ -7,8 +7,8 @@ from fastapi.testclient import TestClient
 
 from newsnest.ai import AIClient
 from newsnest.config import Source
-from newsnest.db import connect, migrate
-from newsnest.events import (HUB_MAX_STORIES, HUB_MIN_STORIES, active_events_text, align_stories, drop_hubs,
+from newsnest.db import connect, iso, migrate
+from newsnest.events import (ACTIVE_WINDOW, HUB_MAX_STORIES, HUB_MIN_STORIES, active_events_text, align_stories, drop_hubs,
                              normalize_label, run_labeling)
 from newsnest.feed import build_feed
 from newsnest.models import Item
@@ -151,14 +151,14 @@ def test_an_item_about_no_event_is_asked_once(db, cfg):
     assert len(ai.client.messages.calls) == 1
 
 
-def stories(db, cfg, labels_of_each):
+def stories(db, cfg, labels_of_each, when=NOW):
     """One story per entry, with one article per label in it."""
-    n = 0
+    n = db.execute("SELECT COUNT(*) FROM items").fetchone()[0]
     for labels in labels_of_each:
         ids = []
         for label in labels:
             n += 1
-            ids.append(add(db, cfg, "abcde"[n % 5], f"word{n}x thing{n}y place{n}z"))
+            ids.append(add(db, cfg, "abcde"[n % 5], f"word{n}x thing{n}y place{n}z", when))
             db.execute("UPDATE items SET event = ? WHERE id = ?", (label, ids[-1]))
         marks = ",".join("?" * len(ids))
         db.execute(f"UPDATE items SET story_id = (SELECT story_id FROM items WHERE id = ?) WHERE id IN ({marks})",
@@ -185,4 +185,32 @@ def test_a_story_with_two_labels_does_not_chain_their_cards(db, cfg):
         "SELECT GROUP_CONCAT(DISTINCT event) AS labels FROM items GROUP BY story_id ORDER BY MIN(id)")]
     assert labels == ["one", "two", "three", None, "one"]  # most articles; a tie: the first; no half: none
     assert len(build_feed(db, cfg, SOURCES).items) == 4
+    assert align_stories(db) == 0
+
+
+OLD = NOW - ACTIVE_WINDOW - timedelta(hours=1)
+
+
+def test_a_long_running_event_keeps_its_label(db, cfg):
+    """Over 20 stories in all, a few of them recent: only the active window counts."""
+    stories(db, cfg, [["eu-ai-act"]] * (HUB_MAX_STORIES + 5), OLD)
+    stories(db, cfg, [["eu-ai-act"]] * 3)
+    assert drop_hubs(db) == 0
+    assert db.execute("SELECT COUNT(*) FROM items WHERE event = 'eu-ai-act'").fetchone()[0] == HUB_MAX_STORIES + 8
+
+
+def test_dropping_a_label_leaves_older_articles_alone(db, cfg):
+    stories(db, cfg, [["hub"]] * 2, OLD)
+    stories(db, cfg, [["hub"]] * HUB_MIN_STORIES)
+    assert drop_hubs(db) == 1
+    left = db.execute("SELECT fetched_at FROM items WHERE event = 'hub'").fetchall()
+    assert len(left) == 2 and all(r["fetched_at"] < iso(NOW - ACTIVE_WINDOW) for r in left)
+
+
+def test_aligning_a_story_counts_and_changes_active_articles_only(db, cfg):
+    stories(db, cfg, [["old", "old", "old"]], OLD)
+    stories(db, cfg, [["one", "one", "two"]])
+    db.execute("UPDATE items SET story_id = (SELECT MIN(story_id) FROM items)")
+    assert align_stories(db) == 1
+    assert [r["event"] for r in db.execute("SELECT event FROM items ORDER BY id")] == ["old"] * 3 + ["one"] * 3
     assert align_stories(db) == 0

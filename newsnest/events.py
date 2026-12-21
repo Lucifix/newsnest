@@ -107,31 +107,38 @@ def active_events_text(conn: sqlite3.Connection) -> str:
 
 
 def align_stories(conn: sqlite3.Connection) -> int:
-    """Leaves each story one label: the one most of its labelled articles have, or none when no label has half.
-    Cards join by story and by label, so a story with two labels would chain their cards, and those the next."""
+    """Leaves each story one label on its active articles: the one most of them have, or none when no label has half.
+    Cards join by story and by label, so a story with two labels would chain their cards, and those the next.
+    Articles older than ACTIVE_WINDOW are not counted and keep their label."""
+    since = iso(utcnow() - ACTIVE_WINDOW)
     labels: dict[int, dict[str, int]] = {}
-    for r in conn.execute("SELECT story_id, event, COUNT(*) AS n FROM items WHERE event IS NOT NULL AND story_id IN "
-                          "(SELECT story_id FROM items GROUP BY story_id HAVING COUNT(DISTINCT event) > 1) "
-                          "GROUP BY story_id, event ORDER BY MIN(id)"):
+    for r in conn.execute("SELECT story_id, event, COUNT(*) AS n FROM items WHERE event IS NOT NULL AND fetched_at >= ? "
+                          "AND story_id IN (SELECT story_id FROM items WHERE fetched_at >= ? "
+                          "GROUP BY story_id HAVING COUNT(DISTINCT event) > 1) "
+                          "GROUP BY story_id, event ORDER BY MIN(id)", (since, since)):
         labels.setdefault(r["story_id"], {})[r["event"]] = r["n"]
     for story, counts in labels.items():
         best = max(counts, key=counts.__getitem__)  # a tie: the label that came first
         if counts[best] * 2 < sum(counts.values()):
             best = None
-        conn.execute("UPDATE items SET event = ?, event_tries = ? WHERE story_id = ? AND event IS NOT NULL",
-                     (best, MAX_TRIES, story))
+        conn.execute("UPDATE items SET event = ?, event_tries = ? WHERE story_id = ? AND event IS NOT NULL "
+                     "AND fetched_at >= ?", (best, MAX_TRIES, story, since))
     return len(labels)
 
 
 def drop_hubs(conn: sqlite3.Connection) -> int:
-    """Takes the label off articles it joined without their having much in common (see HUB_STORY_SHARE)."""
+    """Takes the label off active articles it joined without their having much in common (see HUB_STORY_SHARE).
+    Only ACTIVE_WINDOW counts: an event that runs for months reaches many stories, a few at a time."""
+    since = iso(utcnow() - ACTIVE_WINDOW)
     hubs = conn.execute(
-        """SELECT event, COUNT(*) AS n, COUNT(DISTINCT story_id) AS stories FROM items WHERE event IS NOT NULL
+        """SELECT event, COUNT(*) AS n, COUNT(DISTINCT story_id) AS stories FROM items
+           WHERE event IS NOT NULL AND fetched_at >= ?
            GROUP BY event HAVING stories >= ? AND (stories >= n * ? OR stories >= ?)""",
-        (HUB_MIN_STORIES, HUB_STORY_SHARE, HUB_MAX_STORIES)).fetchall()
+        (since, HUB_MIN_STORIES, HUB_STORY_SHARE, HUB_MAX_STORIES)).fetchall()
     for r in hubs:
         log.info("event label %s dropped: %d articles about %d different stories", r["event"], r["n"], r["stories"])
-        conn.execute("UPDATE items SET event = NULL, event_tries = ? WHERE event = ?", (MAX_TRIES, r["event"]))
+        conn.execute("UPDATE items SET event = NULL, event_tries = ? WHERE event = ? AND fetched_at >= ?",
+                     (MAX_TRIES, r["event"], since))
     return len(hubs)
 
 
