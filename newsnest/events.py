@@ -43,9 +43,10 @@ BACKLOG_BATCH = 30
 MAX_TRIES = 3
 
 # Outlets word an event's headlines alike, so the headline matcher has joined many of its articles into shared
-# stories. A label with nearly one story per article is a topic or a non-answer, not an event.
-HUB_MIN_ARTICLES = 25
-HUB_STORY_SHARE = 0.8
+# stories. A label spread over many stories, half as many as its articles or more, is a topic or a non-answer.
+HUB_MIN_STORIES = 8
+HUB_STORY_SHARE = 0.5
+HUB_MAX_STORIES = 20      # and one over this many is too wide to be one card, whatever the share
 
 # Part of the (cached) scoring instructions; also used by the backlog labeller
 EVENT_RULES = """\
@@ -105,12 +106,29 @@ def active_events_text(conn: sqlite3.Connection) -> str:
     return "\n".join(labels) or "(none yet)"
 
 
+def align_stories(conn: sqlite3.Connection) -> int:
+    """Leaves each story one label: the one most of its labelled articles have, or none when no label has half.
+    Cards join by story and by label, so a story with two labels would chain their cards, and those the next."""
+    labels: dict[int, dict[str, int]] = {}
+    for r in conn.execute("SELECT story_id, event, COUNT(*) AS n FROM items WHERE event IS NOT NULL AND story_id IN "
+                          "(SELECT story_id FROM items GROUP BY story_id HAVING COUNT(DISTINCT event) > 1) "
+                          "GROUP BY story_id, event ORDER BY MIN(id)"):
+        labels.setdefault(r["story_id"], {})[r["event"]] = r["n"]
+    for story, counts in labels.items():
+        best = max(counts, key=counts.__getitem__)  # a tie: the label that came first
+        if counts[best] * 2 < sum(counts.values()):
+            best = None
+        conn.execute("UPDATE items SET event = ?, event_tries = ? WHERE story_id = ? AND event IS NOT NULL",
+                     (best, MAX_TRIES, story))
+    return len(labels)
+
+
 def drop_hubs(conn: sqlite3.Connection) -> int:
-    """Takes the label off articles it joined without their having anything in common (see HUB_STORY_SHARE)."""
+    """Takes the label off articles it joined without their having much in common (see HUB_STORY_SHARE)."""
     hubs = conn.execute(
-        """SELECT event, COUNT(*) AS n, COUNT(DISTINCT story_id) AS stories FROM items
-           WHERE event IS NOT NULL GROUP BY event HAVING n >= ? AND stories >= n * ?""",
-        (HUB_MIN_ARTICLES, HUB_STORY_SHARE)).fetchall()
+        """SELECT event, COUNT(*) AS n, COUNT(DISTINCT story_id) AS stories FROM items WHERE event IS NOT NULL
+           GROUP BY event HAVING stories >= ? AND (stories >= n * ? OR stories >= ?)""",
+        (HUB_MIN_STORIES, HUB_STORY_SHARE, HUB_MAX_STORIES)).fetchall()
     for r in hubs:
         log.info("event label %s dropped: %d articles about %d different stories", r["event"], r["n"], r["stories"])
         conn.execute("UPDATE items SET event = NULL, event_tries = ? WHERE event = ?", (MAX_TRIES, r["event"]))
@@ -120,6 +138,7 @@ def drop_hubs(conn: sqlite3.Connection) -> int:
 def run_labeling(conn: sqlite3.Connection, cfg: Config, ai: AIClient, max_batches: int = 5) -> dict:
     """Label scored items that have no event yet (articles scored before events existed, or a label
     Claude left empty). Oldest first, so earlier articles define the labels later ones reuse."""
+    align_stories(conn)
     drop_hubs(conn)
     since = iso(utcnow() - ACTIVE_WINDOW)
     labelled = 0
