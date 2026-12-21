@@ -105,6 +105,10 @@ summary, a few bullets and whether the full article is worth your time. Any othe
 you tap *Key points*. To have the AI only rank stories, turn off *Write key points on their own* in
 Settings → General: then key points are written only when you tap the button.
 
+The **Language of AI-written text** setting applies to key points, scoring reasons and profile
+suggestions, even when the source article is in another language. The fixed `## Want` and `## Skip`
+profile headings stay unchanged so NewsNest can read the profile.
+
 > 💸 **Cost control:** a daily budget (default $0.50) caps what the AI may spend. Scoring uses a small,
 > cheap model; the rare bigger jobs, like suggesting changes to your interests, use a stronger one.
 

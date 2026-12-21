@@ -39,7 +39,7 @@ or a major world event scores high even when its topic is outside the profile.
 - personal (0-10): how likely this reader is to actually want to read this specific item, given \
 the profile, the examples and the ratings. Clickbait, advertorials, horoscopes, quizzes and \
 promotional pages score low.
-- reason: one short sentence in English, at most 14 words, telling the reader why the item scored \
+- reason: one short sentence in {language}, at most 14 words, telling the reader why the item scored \
 as it did: what it is about and how that relates to their interests, e.g. "New parking rules in your \
 city; you follow local news." or "Product promo from a fashion shop; not one of your topics."
 - category: exactly one of the allowed categories.{place_note}
@@ -53,6 +53,7 @@ Use this anchored scale for all three scores:
 0-4 = skip
 
 Return exactly one entry per input item and copy each item's id unchanged.
+Write all reader-visible free text in {language}, even when the item title or text is in another language.
 
 Allowed categories: {categories}
 """
@@ -72,6 +73,7 @@ def instructions(cfg: Config) -> str:
         place_note = f' "Local" means {area}, "National" means {region.country}.'
     return INSTRUCTIONS.format(
         reader=reader_phrase(cfg),
+        language=cfg.scoring.summary_language,
         importance_scope=f"for someone living in {region.country}" if region.country else "in general",
         place_note=place_note, categories=", ".join(cfg.scoring.categories), event_rules=EVENT_RULES)
 

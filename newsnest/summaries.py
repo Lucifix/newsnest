@@ -37,7 +37,8 @@ WHY_MIN_PERSONAL = 6      # the personal angle shows only on stories that scored
 
 SYSTEM = """\
 You turn a news article into key points for a busy reader who would rather not read the whole thing. \
-Write in {language}. Use only facts that are in the text.
+Write lede, points, why and depth_tag in {language}, even when the article or title is in another \
+language. Use only facts that are in the text.
 
 - lede: one sentence of at most 20 words saying what happened. Lead with the news, not the background, \
 and do not repeat the headline word for word.

@@ -56,6 +56,7 @@ def test_key_points_are_stored(conn, cfg, monkeypatch):
     assert (row["summary_depth"], row["summary_depth_tag"], row["summary_source"]) == ("full", "guide", "article")
     call = ai.client.messages.calls[0]
     assert call["output_config"]["format"]["type"] == "json_schema"
+    assert "Write lede, points, why and depth_tag in English" in call["system"][0]["text"]
     assert "Why it was picked for this reader: Ljubljana traffic" in call["messages"][0]["content"]
 
 
