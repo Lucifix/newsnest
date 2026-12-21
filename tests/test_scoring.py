@@ -150,6 +150,29 @@ def test_prompts_follow_the_region(cfg):
     assert dict(subscore_labels(cfg))["importance"] == "Big news for Germany"
 
 
+def test_ai_prompts_follow_the_output_language_and_keep_profile_headings(cfg):
+    from newsnest.feedsession import config_fingerprint
+    from newsnest.profile_ai import draft_system, proposal_system
+    from newsnest.scoring import instructions
+    from newsnest.summaries import system_blocks
+
+    english_fp = config_fingerprint(cfg, [])
+    cfg.scoring.summary_language = "Slovenian"
+    scoring = instructions(cfg)
+    summary = system_blocks(cfg)[0]["text"]
+    draft = draft_system(cfg)
+    proposal = proposal_system(cfg)
+
+    assert "reason: one short sentence in Slovenian" in scoring
+    assert "even when the item title or text is in another language" in scoring
+    assert "Write lede, points, why and depth_tag in Slovenian" in summary
+    assert "even when the article or title is in another language" in summary
+    for prompt in (draft, proposal):
+        assert "in Slovenian" in prompt
+        assert '"## Want" and "## Skip"' in prompt
+    assert config_fingerprint(cfg, []) != english_fp
+
+
 def interest_answers(values):
     """An answer that gives the items, in order, these interest values (a missing key for MISSING)."""
     def handler(kwargs):

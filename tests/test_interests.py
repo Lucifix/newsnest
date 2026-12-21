@@ -84,6 +84,7 @@ def test_weekly_proposal_stores_applicable_changes(conn, cfg, env):
     assert read_profile("interests.md") == FILE  # nothing is written until the changes are accepted
     system = ai.client.messages.calls[0]["system"][0]["text"]
     assert "smallest set of changes" in system and "individual headlines" in system
+    assert "in English" in system and '"## Want" and "## Skip"' in system
     # no applicable change at all: nothing for the reader to decide
     pid = weekly_proposal(conn, cfg, proposal_ai(cfg, conn, []))
     assert conn.execute("SELECT status FROM proposals WHERE id = ?", (pid,)).fetchone()[0] == "no_change"

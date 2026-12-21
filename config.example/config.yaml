@@ -196,7 +196,8 @@ scoring:
   auto_summaries: true
   # Items with importance >= this go to "Top stories" whatever the topic.
   top_story_importance: 8
-  # Language of the summaries.
+  # Language of all reader-visible free text written by the AI: summaries, scoring reasons and
+  # profile suggestions. Fixed profile headings (## Want / ## Skip) stay in English.
   summary_language: English
   # Calibration mode: show every item with scores and reasons, hide nothing.
   calibration_mode: true
