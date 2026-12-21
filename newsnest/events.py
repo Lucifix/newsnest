@@ -10,6 +10,7 @@ a label or a headline-matched story (newsnest.digest.make_cards).
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 from datetime import timedelta
 
@@ -22,6 +23,22 @@ log = logging.getLogger(__name__)
 ACTIVE_WINDOW = timedelta(hours=48)
 ACTIVE_LIMIT = 250        # labels shown to Claude (about 10 tokens each; fewer labels means missed merges)
 LABEL_MAX = 48
+LABEL_MAX_WORDS = 8       # five are asked for; a longer one is the model explaining itself
+
+# What a model (small local ones above all) answers when it sees no event. Kept as a label, it would join
+# every article that got the same answer into one card.
+NOT_EVENTS = frozenset("""
+    x none null nil n-a na other others misc miscellaneous various unknown unclear unspecified undefined uncategorized
+    general generic general-news other-news news event events new-event other-event item article story topic label
+    active-events unrelated standalone unique isolated not-applicable not-an-event not-news
+    autre autres divers aucun aucune inconnu sans-objet non-applicable""".split())
+NOT_EVENT_RE = re.compile(
+    r"(no|not|non)-(active|applicable|available|distinct|listed|matching|related|relevant|specific)-.*"
+    r"|no-(.+-)?(events?|label|match|topic)"
+    r"|(this|the)-(article|event|item|story)-(does|doesn|has|is|was)-.*"
+    r"|(these|all)-(articles|items)-.*|this-is-(a|an|about)-.*|we-don-t-.*|correction-for-item-.*|our-interests(-.*)?"
+    r"|(.+-)?(active-events?|event-labels?)(-.*)?"  # talks about the list of labels
+    r"|(business|culture|french|international|local|national|regional|sports?|tech|world)(-business)?-news")
 BACKLOG_BATCH = 30
 MAX_TRIES = 3
 
@@ -57,8 +74,12 @@ LABEL_SCHEMA = {
 
 
 def normalize_label(label: str | None) -> str | None:
+    """The label as stored, or None for an answer that names no event."""
     slug = slugify(label if isinstance(label, str) else "", LABEL_MAX)
-    return None if slug in ("", "x", "none", "null", "n-a") else slug
+    if (slug in NOT_EVENTS or slug.replace("-", "").isdigit() or slug.count("-") >= LABEL_MAX_WORDS
+            or NOT_EVENT_RE.fullmatch(slug)):
+        return None
+    return slug
 
 
 def active_events(conn: sqlite3.Connection, limit: int = ACTIVE_LIMIT) -> list[sqlite3.Row]:
@@ -72,10 +93,8 @@ def active_events(conn: sqlite3.Connection, limit: int = ACTIVE_LIMIT) -> list[s
 def active_events_text(conn: sqlite3.Connection) -> str:
     """One label per line, biggest events first. Labels alone: they already name the event, and a sample
     headline per label made this block ~80% of every scoring prompt."""
-    rows = active_events(conn)
-    if not rows:
-        return "(none yet)"
-    return "\n".join(r["event"] for r in rows)
+    labels = [r["event"] for r in active_events(conn) if normalize_label(r["event"])]
+    return "\n".join(labels) or "(none yet)"
 
 
 def run_labeling(conn: sqlite3.Connection, cfg: Config, ai: AIClient, max_batches: int = 5) -> dict:

@@ -59,6 +59,29 @@ def test_label_normalization():
     assert normalize_label("") is None and normalize_label(None) is None and normalize_label("none") is None
 
 
+@pytest.mark.parametrize("answer", [
+    "other", "Not applicable", "not-active-or-distinct-from-batch", "no-relevant-event", "no event", "0", "2026-12",
+    "This item is about a cinema interview and does not match", "N/A", "autre",
+    "item-event-label", "not-an-active-event", "these-items-have-no-matching-active-event-label", "our-interests-0",
+    "local-news", "french-business-news"])
+def test_answers_that_name_no_event_are_not_labels(answer):
+    assert normalize_label(answer) is None
+
+
+@pytest.mark.parametrize("label", [
+    "no-kings-protests", "not-guilty-verdict-trial", "other-side-film-release", "news-corp-takeover",
+    "no-confidence-vote-france", "the-story-of-film-festival", "article-49-3-budget", "112-emergency-line-outage",
+    "event-horizon-telescope-image", "unknown-soldier-tomb-vandalised", "nicolas-sarkozy-corruption-trial"])
+def test_real_events_keep_their_label(label):
+    assert normalize_label(label) == label
+
+
+def test_a_placeholder_already_stored_is_not_offered_again(db, cfg):
+    for sid, event in (("a", "other"), ("b", "php2shell")):
+        db.execute("UPDATE items SET event = ? WHERE id = ?", (event, add(db, cfg, sid, f"Title {event}")))
+    assert active_events_text(db) == "php2shell"
+
+
 def test_scoring_stores_event_and_shows_active_events_to_claude(db, cfg):
     a = add(db, cfg, "a", "Hackers pile on PHP2Shell as AWS reveals attacks")
     ai = AIClient(cfg, db, fake_client(labelling_handler({"PHP2Shell": "php2shell-vulnerability"})))
