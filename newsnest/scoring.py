@@ -12,7 +12,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import timedelta
 
-from newsnest.ai import AIClient, AIError, BudgetExceeded, Refused, Truncated, parse_json
+from newsnest.ai import AIClient, AIError, AIUnavailable, BudgetExceeded, Refused, Truncated, parse_json
 from newsnest.config import Config
 from newsnest.events import EVENT_RULES, active_events_text, normalize_label
 from newsnest.db import iso, parse_iso, utcnow
@@ -282,7 +282,7 @@ def run_scoring(conn: sqlite3.Connection, cfg: Config, ai: AIClient, max_batches
                             r["category"]) for r in rows]
         try:
             results = score_items(ai, cfg, conn, batch)
-        except BudgetExceeded:
+        except (BudgetExceeded, AIUnavailable):
             raise  # not the items' fault: they stay pending and show unscored
         except AIError:
             for r in rows:

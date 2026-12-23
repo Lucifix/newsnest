@@ -47,7 +47,8 @@ class AIError(Exception):
 
 
 class AIUnavailable(AIError):
-    pass
+    """The AI could not be asked at all: no key, no connection, or a server that is down or turns every call away.
+    Never the fault of the items in the call, so it must not use up their attempts."""
 
 
 class BudgetExceeded(AIError):
@@ -124,6 +125,22 @@ def setup_hint(cfg: Config) -> str:
     return f"Scoring starts once a profile exists and {need}."
 
 
+# Besides 5xx: key refused, no credit, unknown model, timeout, rate limit. 400 and 403 are left out: a provider
+# may answer them because of what an item says.
+_UNAVAILABLE_STATUSES = {401, 402, 404, 408, 429}
+
+
+def _failed_call(e: anthropic.APIError | openai.APIError, message: str) -> AIError:
+    """The error to raise for an SDK error: AIUnavailable when the items in the call can't be the cause."""
+    status = getattr(e, "status_code", None)
+    if status is not None:
+        unavailable = status in _UNAVAILABLE_STATUSES or status >= 500
+    else:
+        # A server that took the request and never finished the answer may be stuck on one of the items
+        unavailable = type(e.__cause__).__name__ != "ReadTimeout"  # by name: the SDKs use httpx or httpx2
+    return AIUnavailable(message) if unavailable else AIError(message)
+
+
 def _missing_key(p: ProviderCfg) -> AIUnavailable:
     return AIUnavailable(f"{p.key_env} is not set in the container environment")
 
@@ -151,9 +168,9 @@ class AnthropicBackend:
             r = self.client.messages.create(model=model, max_tokens=max_tokens, system=system, messages=messages,
                                             output_config=output_config)
         except anthropic.APIStatusError as e:
-            raise AIError(f"Claude API error {e.status_code}: {e.message}") from e
+            raise _failed_call(e, f"Claude API error {e.status_code}: {e.message}") from e
         except anthropic.APIConnectionError as e:
-            raise AIError(f"cannot reach the Claude API: {e}") from e
+            raise _failed_call(e, f"cannot reach the Claude API: {e}") from e
         stop = {"refusal": "refusal", "max_tokens": "max_tokens"}.get(r.stop_reason, "end")
         refusal = None
         if stop == "refusal":
@@ -212,9 +229,9 @@ class OpenAIBackend:
         try:
             r = self.client.chat.completions.create(**kwargs)
         except openai.APIStatusError as e:
-            raise AIError(f"{self.p.label} API error {e.status_code}: {e.message}") from e
+            raise _failed_call(e, f"{self.p.label} API error {e.status_code}: {e.message}") from e
         except openai.APIConnectionError as e:
-            raise AIError(f"cannot reach the AI at {self.p.label}: {e}") from e
+            raise _failed_call(e, f"cannot reach the AI at {self.p.label}: {e}") from e
         if not r.choices:
             raise AIError(f"{self.p.label} returned no answer")
         choice = r.choices[0]
