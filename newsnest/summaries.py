@@ -19,9 +19,9 @@ import time
 from datetime import timedelta
 from typing import Any, Iterator, NamedTuple
 
-from newsnest.ai import AIClient, AIError, BudgetExceeded, parse_json
+from newsnest.ai import AIClient, AIError, AIUnavailable, BudgetExceeded, parse_json
 from newsnest.config import Config
-from newsnest.db import dumps, iso, loads, utcnow
+from newsnest.db import dumps, get_meta, iso, loads, parse_iso, set_meta, utcnow
 from newsnest.fetchers.base import FetchContext, FetchFailed, http_get, make_client
 from newsnest.levels import load_levels
 from newsnest.profile import read_profile, strip_comments
@@ -32,6 +32,7 @@ log = logging.getLogger(__name__)
 MIN_ARTICLE_CHARS = 500   # less than this after extraction = paywall or teaser page
 MAX_ARTICLE_CHARS = 15000
 SUMMARY_WINDOW = timedelta(days=2)
+OUTAGE_WAIT = timedelta(minutes=15)  # between tries while the AI is down: each one loads the article again
 MAX_POINTS = 4
 WHY_MIN_PERSONAL = 6      # the personal angle shows only on stories that scored as personally relevant
 
@@ -173,7 +174,8 @@ def clean_points(points) -> list[str]:
 def summarize_one(conn: sqlite3.Connection, cfg: Config, ai: AIClient, ctx: FetchContext, r: sqlite3.Row,
                   purpose: str = "summary") -> str:
     """Fetches the article and writes the key points. Returns the new summary_status:
-    'done', 'no_text' (nothing to summarize) or 'error'. BudgetExceeded propagates."""
+    'done', 'no_text' (nothing to summarize) or 'error'. BudgetExceeded and AIUnavailable propagate and leave
+    the status as it was, so the story is tried again."""
     text, _err, image, paid = extract_article(ctx, r["url"])
     extra = loads(r["extra"], {}) or {}
     found = {}
@@ -199,7 +201,7 @@ def summarize_one(conn: sqlite3.Connection, cfg: Config, ai: AIClient, ctx: Fetc
                        f"Title: {r['title']}\nSource: {r['publisher'] or r['source_id']}\n{picked}\n{body}:\n{text}"}],
             max_tokens=4000, effort=cfg.scoring.effort, schema=SCHEMA)
         data = parse_json(result.text)
-    except BudgetExceeded:
+    except (BudgetExceeded, AIUnavailable):
         raise
     except AIError as e:
         conn.execute("UPDATE items SET summary_status = 'error', summary = ? WHERE id = ?", (str(e), r["id"]))
@@ -225,23 +227,34 @@ def run_summaries(conn: sqlite3.Connection, cfg: Config, ai: AIClient, limit: in
     rows = candidates(conn, cfg, limit)
     if not rows:
         return {"summarized": 0}
+    retry_at = parse_iso(get_meta(conn, "summaries_retry_at"))
+    if retry_at and utcnow() < retry_at:
+        return {"waiting": "the AI was unavailable"}
     done = 0
     with make_client(cfg) as client:
         ctx = FetchContext(cfg, client)
         for i, r in enumerate(rows):
             if i:
                 time.sleep(1)  # polite to publishers
-            if summarize_one(conn, cfg, ai, ctx, r) == "done":
+            try:
+                status = summarize_one(conn, cfg, ai, ctx, r)
+            except AIUnavailable:
+                set_meta(conn, "summaries_retry_at", iso(utcnow() + OUTAGE_WAIT))
+                raise
+            if status == "done":
                 done += 1
     return {"summarized": done}
 
 
 def summarize_on_demand(conn: sqlite3.Connection, cfg: Config, ai: AIClient, item_id: int) -> str:
-    """The card's button. Returns the item's summary_status after the attempt."""
+    """The card's button. Returns how the attempt ended, as a summary_status."""
     r = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
     if r is None:
         return "missing"
     if r["summary_status"] == "done":
         return "done"
     with make_client(cfg) as client:
-        return summarize_one(conn, cfg, ai, FetchContext(cfg, client), r, purpose="summary_tap")
+        try:
+            return summarize_one(conn, cfg, ai, FetchContext(cfg, client), r, purpose="summary_tap")
+        except AIUnavailable:
+            return "error"  # for this tap only: the story keeps its status

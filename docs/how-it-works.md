@@ -109,6 +109,9 @@ The **Language of AI-written text** setting applies to key points, scoring reaso
 suggestions, even when the source article is in another language. The fixed `## Want` and `## Skip`
 profile headings stay unchanged so NewsNest can read the profile.
 
+**If the AI can't be reached**, say because your local model's computer is off at night, nothing is lost:
+headlines wait and are scored once it's back, unless that takes more than three days.
+
 > 💸 **Cost control:** a daily budget (default $0.50) caps what the AI may spend. Scoring uses a small,
 > cheap model; the rare bigger jobs, like suggesting changes to your interests, use a stronger one.
 

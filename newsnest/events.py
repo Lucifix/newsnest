@@ -14,7 +14,7 @@ import re
 import sqlite3
 from datetime import timedelta
 
-from newsnest.ai import AIClient, AIError, BudgetExceeded, Refused, Truncated, parse_json
+from newsnest.ai import AIClient, AIError, AIUnavailable, BudgetExceeded, Refused, Truncated, parse_json
 from newsnest.config import Config, slugify
 from newsnest.db import iso, utcnow
 
@@ -171,8 +171,8 @@ def run_labeling(conn: sqlite3.Connection, cfg: Config, ai: AIClient, max_batche
                        for e in (entries if isinstance(entries, list) else []) if isinstance(e, dict)}
         except (Refused, Truncated):
             answers = {}
-        except BudgetExceeded:
-            raise
+        except (BudgetExceeded, AIUnavailable):
+            raise  # not the items' fault: no try used up
         except AIError:
             for r in rows:
                 conn.execute("UPDATE items SET event_tries = event_tries + 1 WHERE id = ?", (r["id"],))
