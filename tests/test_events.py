@@ -8,8 +8,8 @@ from fastapi.testclient import TestClient
 from newsnest.ai import AIClient
 from newsnest.config import Source
 from newsnest.db import connect, iso, migrate
-from newsnest.events import (ACTIVE_WINDOW, HUB_MAX_STORIES, HUB_MIN_STORIES, active_events_text, align_stories, drop_hubs,
-                             normalize_label, run_labeling)
+from newsnest.events import (ACTIVE_WINDOW, HUB_MAX_STORIES, active_events_text, align_stories, drop_hubs, normalize_label,
+                             run_labeling)
 from newsnest.feed import build_feed
 from newsnest.models import Item
 from newsnest.pipeline import ingest
@@ -151,6 +151,42 @@ def test_an_item_about_no_event_is_asked_once(db, cfg):
     assert len(ai.client.messages.calls) == 1
 
 
+def test_none_from_scoring_is_final(db, cfg):
+    add(db, cfg, "a", "Ten ways to clean an oven")
+    ai = AIClient(cfg, db, fake_client(labelling_handler({"oven": "none"})))
+    assert run_scoring(db, cfg, ai, force=True)["scored"] == 1
+    assert run_labeling(db, cfg, ai) == {"labelled": 0}
+    assert len(ai.client.messages.calls) == 1  # the scoring call only
+
+
+def test_a_label_left_empty_by_scoring_is_asked_again(db, cfg):
+    add(db, cfg, "a", "Hackers pile on PHP2Shell")
+    ai = AIClient(cfg, db, fake_client(labelling_handler({"PHP2Shell": ""})))
+    assert run_scoring(db, cfg, ai, force=True)["scored"] == 1
+    ai = AIClient(cfg, db, fake_client(labelling_handler({"PHP2Shell": "php2shell"})))
+    assert run_labeling(db, cfg, ai) == {"labelled": 1}
+
+
+def test_a_big_event_with_different_headlines_stays_one_card(db, cfg):
+    """No two headlines match, so every article is its own story: only the label joins them."""
+    headlines = [
+        "Magnitude 7.8 earthquake strikes southern Turkey, hundreds feared dead",
+        "Death toll climbs as rescuers dig through rubble in Gaziantep",
+        "Erdogan declares state of emergency in ten provinces",
+        "Starker Erdbeben erschüttert die Türkei: viele Tote",
+        "Séisme en Turquie : l'UE envoie des secouristes",
+        "Why buildings collapsed so easily: engineers explain",
+        "Syria hospitals overwhelmed after quake",
+        "Potres v Turčiji: Slovenija pošilja ekipo reševalcev",
+        "How to help the victims in Turkey and Syria",
+        "Stock exchange in Istanbul halts trading after disaster"]
+    for n, title in enumerate(headlines):
+        db.execute("UPDATE items SET event = 'turkey-earthquake' WHERE id = ?", (add(db, cfg, "abcde"[n % 5], title),))
+    assert db.execute("SELECT COUNT(DISTINCT story_id) FROM items").fetchone()[0] == len(headlines)
+    assert drop_hubs(db) == 0
+    assert len(build_feed(db, cfg, SOURCES).items) == 1
+
+
 def stories(db, cfg, labels_of_each, when=NOW):
     """One story per entry, with one article per label in it."""
     n = db.execute("SELECT COUNT(*) FROM items").fetchone()[0]
@@ -166,11 +202,10 @@ def stories(db, cfg, labels_of_each, when=NOW):
 
 
 @pytest.mark.parametrize("count, articles, dropped", [
-    (HUB_MIN_STORIES, 1, True),         # every article its own story: nothing in common
-    (HUB_MIN_STORIES, 3, False),        # a real event: headlines match
-    (HUB_MIN_STORIES - 1, 1, False),    # too few to tell
+    (HUB_MAX_STORIES - 1, 1, False),    # every article its own story: could still be a big event
+    (HUB_MAX_STORIES, 1, True),
     (HUB_MAX_STORIES, 4, True)])        # headlines match, but too wide for one card
-def test_a_label_that_joins_unrelated_articles_is_dropped(db, cfg, count, articles, dropped):
+def test_a_label_spread_over_too_many_stories_is_dropped(db, cfg, count, articles, dropped):
     stories(db, cfg, [["hub"] * articles] * count)
     assert drop_hubs(db) == int(dropped)
     left = db.execute("SELECT COUNT(*) FROM items WHERE event = 'hub'").fetchone()[0]
@@ -201,7 +236,7 @@ def test_a_long_running_event_keeps_its_label(db, cfg):
 
 def test_dropping_a_label_leaves_older_articles_alone(db, cfg):
     stories(db, cfg, [["hub"]] * 2, OLD)
-    stories(db, cfg, [["hub"]] * HUB_MIN_STORIES)
+    stories(db, cfg, [["hub"]] * HUB_MAX_STORIES)
     assert drop_hubs(db) == 1
     left = db.execute("SELECT fetched_at FROM items WHERE event = 'hub'").fetchall()
     assert len(left) == 2 and all(r["fetched_at"] < iso(NOW - ACTIVE_WINDOW) for r in left)

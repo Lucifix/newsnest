@@ -14,7 +14,7 @@ from datetime import timedelta
 
 from newsnest.ai import AIClient, AIError, BudgetExceeded, Refused, Truncated, parse_json
 from newsnest.config import Config
-from newsnest.events import EVENT_RULES, active_events_text, normalize_label
+from newsnest.events import EVENT_RULES, MAX_TRIES, active_events_text, normalize_label
 from newsnest.db import iso, parse_iso, utcnow
 from newsnest.interests import bullets, norm
 from newsnest.profile import profile_exists, read_profile, seed_examples, strip_comments
@@ -219,11 +219,14 @@ def score_items(ai: AIClient, cfg: Config, conn: sqlite3.Connection, items: list
         if not isinstance(entry, dict) or not _REQUIRED.issubset(entry):
             continue
         if entry.get("id") in wanted:
+            event = normalize_label(entry.get("event"))
             out[entry["id"]] = {
                 "topic": _clamp(entry["topic"]), "importance": _clamp(entry["importance"]),
                 "personal": _clamp(entry["personal"]), "reason": str(entry.get("reason") or "")[:300],
                 "category": entry["category"] if entry["category"] in cfg.scoring.categories else "Other",
-                "event": normalize_label(entry.get("event")),
+                "event": event,
+                # "none" is an answer: the labeller only asks again when the label was left out or empty
+                "event_tries": MAX_TRIES if entry.get("event") and event is None else 1,
                 "interest": _interest(entry.get("interest"), lines),
             }
     return out
@@ -296,11 +299,11 @@ def run_scoring(conn: sqlite3.Connection, cfg: Config, ai: AIClient, max_batches
             if res and "error" not in res:
                 conn.execute(
                     """UPDATE items SET score_status = 'scored', topic = ?, importance = ?, personal = ?,
-                       reason = ?, ai_category = ?, scored_at = ?, event = ?, event_tries = event_tries + 1,
+                       reason = ?, ai_category = ?, scored_at = ?, event = ?, event_tries = event_tries + ?,
                        interest = ?
                        WHERE id = ?""",
                     (res["topic"], res["importance"], res["personal"], res["reason"], res["category"], now,
-                     res["event"], res["interest"], r["id"]))
+                     res["event"], res["event_tries"], res["interest"], r["id"]))
                 scored += 1
                 newly.append(r["id"])
             elif res:  # refused on its own

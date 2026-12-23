@@ -42,11 +42,10 @@ NOT_EVENT_RE = re.compile(
 BACKLOG_BATCH = 30
 MAX_TRIES = 3
 
-# Outlets word an event's headlines alike, so the headline matcher has joined many of its articles into shared
-# stories. A label spread over many stories, half as many as its articles or more, is a topic or a non-answer.
-HUB_MIN_STORIES = 8
-HUB_STORY_SHARE = 0.5
-HUB_MAX_STORIES = 20      # and one over this many is too wide to be one card, whatever the share
+# A label on this many active stories is a topic or a non-answer, or too wide to be one card. Many stories for few
+# articles is no sign of that below it: outlets word a big event so differently that nearly every article is its own
+# story, and joining those is what labels are for.
+HUB_MAX_STORIES = 20
 
 # Part of the (cached) scoring instructions; also used by the backlog labeller
 EVENT_RULES = """\
@@ -127,14 +126,13 @@ def align_stories(conn: sqlite3.Connection) -> int:
 
 
 def drop_hubs(conn: sqlite3.Connection) -> int:
-    """Takes the label off active articles it joined without their having much in common (see HUB_STORY_SHARE).
+    """Takes a label spread too wide off its active articles (see HUB_MAX_STORIES).
     Only ACTIVE_WINDOW counts: an event that runs for months reaches many stories, a few at a time."""
     since = iso(utcnow() - ACTIVE_WINDOW)
     hubs = conn.execute(
         """SELECT event, COUNT(*) AS n, COUNT(DISTINCT story_id) AS stories FROM items
            WHERE event IS NOT NULL AND fetched_at >= ?
-           GROUP BY event HAVING stories >= ? AND (stories >= n * ? OR stories >= ?)""",
-        (since, HUB_MIN_STORIES, HUB_STORY_SHARE, HUB_MAX_STORIES)).fetchall()
+           GROUP BY event HAVING stories >= ?""", (since, HUB_MAX_STORIES)).fetchall()
     for r in hubs:
         log.info("event label %s dropped: %d articles about %d different stories", r["event"], r["n"], r["stories"])
         conn.execute("UPDATE items SET event = NULL, event_tries = ? WHERE event = ? AND fetched_at >= ?",
