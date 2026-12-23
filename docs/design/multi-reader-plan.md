@@ -14,18 +14,31 @@ calls and cost, same login, same files. And adding a reader must not change the 
 Every merge to `main` publishes `latest`, and many installs follow it. So every step must be safe to ship alone, and
 "add a reader" can't appear until nothing leaks between readers.
 
-## The idea: one database per reader
+## The idea: everyone has a complete NewsNest of their own
 
 ```
-data/newsnest.db                  the owner, exactly as today
-data/accounts.db                  names, passwords, logins, limits (made when the first reader is added)
-data/readers/<id>/newsnest.db     one per reader, same layout as the owner's
-config/                           the owner's files, exactly as today
-config/readers/<id>/              interests.md and seed_examples.md of that reader
+config/                  the owner's files, exactly as today
+data/newsnest.db         the owner's database, exactly as today
+data/accounts.db         names, passwords, logins, AI access (made when the first reader is added)
+config/readers/<id>/     config.yaml, interests.md, seed_examples.md of that reader
+data/readers/<id>/       newsnest.db of that reader
 ```
 
-Each reader's database is a normal NewsNest database. Nearly every function is already handed the database to work
-on, so ranking, search, drift, ratings and the rest don't change.
+Every reader has their own feeds, sections, muted and watched words, language, place, interests and reading. Only
+three things are shared: **the download** of a feed several people follow, **the owner's key points** where they fit,
+and **the server's AI key** for those who may use it.
+
+The app finds all its files through two functions, `config_dir()` and `data_dir()`. When those answer for the right
+reader, the rest of the app works unchanged, the Settings pages included.
+
+**Why not share the feeds?** An earlier version did: everyone got the owner's feeds and could switch them off.
+
+- The owner's feeds can be private: a home server, or a paid newsletter with a secret in its address. Sharing by
+  default would show them to everyone.
+- Renaming or deleting a section would have to change every reader's database.
+- It needed a second set of rules: shared, switched off, own, and shared later.
+
+What is lost: a feed the owner adds doesn't reach the others by itself.
 
 **Why not one shared database?** That was the proposal in the issue and the first version of this plan. It moves 22
 columns out of `items` and adds a reader to about 150 lines of SQL.
@@ -35,67 +48,60 @@ columns out of `items` and adds a reader to about 150 lines of SQL.
 | The owner's database | Rebuilt once, for every install | Untouched |
 | Going back to the release before | Only by restoring a backup | Works |
 | A forgotten filter in the code | Shows someone else's reading | Can't happen: it isn't in that file |
-| Readers' own feeds | Changed the owner's feed when tried | Only in that reader's file |
+| Readers' own feeds | Changed the owner's feed when tried | Can't touch the owner's |
 | Removing a reader | Delete rows in many tables | Delete two folders |
 | Disk | About 10% more, plus little per reader | One full copy per reader (about 90 MB for 50,000 articles) |
 | Key points | Written once for everyone | Copied from the owner where possible |
 
 ## What the prototype showed
 
-About 140 changed lines on a copy of the app, run for 25 simulated hours with 10 feeds, one source on trial, fake
-sites and a fake AI. Compared with today's code:
+About 115 changed lines on a copy of the app, run for 10 to 13 simulated hours with 10 feeds, fake sites and a fake
+AI. Compared with today's code:
 
 | Check | Result |
 |---|---|
 | No readers added | Database, AI prompts and downloads identical |
 | Two readers added | The owner's whole database and prompts identical |
-| Each reader against their own separate NewsNest | Articles, stories, scores, labels and ratings identical |
-| Feed downloads for three people | 692, the same as for one (three separate apps: 2,042) |
-| Key points for three people | 440 calls and 49 small ones (three separate apps: 534) |
-| A reader adds a feed, another switches one off | The owner's database identical |
+| A reader with other feeds, sections and words, against their own separate NewsNest | Articles, stories, scores, labels and ratings identical |
+| Feed downloads for three people | 370 shared ones, the same as for one, plus 40 for a feed only one of them has |
+| Key points for three people | 275 calls and 24 small ones, instead of 325 with three separate apps |
+| The owner has a feed on the home network, a reader types the same address | The reader gets nothing |
+| A reader joins later | The owner's database identical, 277 downloads instead of 270. One of the reader's 213 stories not there yet |
 | A reader's database is destroyed while running | The owner and the other reader identical |
-| A reader joins later | Same articles and scores as an app started then. The owner loses nothing |
-| Total budget $1.00, one reader limited to $0.10 | $0.999 and $0.956 on the two days; that reader $0.084 and $0.075 |
+| Server's key, own key and no AI side by side | Each call used the right key, and every limit held |
 | Today's release opens the owner's files afterwards | Works, still layout 19 |
 | 102 page requests as three people | Nobody's text on someone else's page |
-| All 27 form actions as one reader (11 changed that reader's data) | The others' databases and profiles untouched |
+| All 27 form actions as one reader, Settings included | The others' databases, `config.yaml` and profiles untouched |
 | The app's own 383 tests | Pass, after telling the tests and the demo that they act as the owner |
 
 ## Design
 
 **Who is it for.** One place decides which reader a request or a turn of the scheduler is for: that gives the
-database, the profile files and the settings. **It has no default.** Code that forgets it stops with an error and never
+database, the settings and the profile files. **It has no default.** Code that forgets it stops with an error and never
 falls back to the owner. The prototype found four such places: the demo and three background threads.
 
 **Accounts live in their own file.** The owner's database gets no new table, so its layout number doesn't change and
 the release before can still open it. That release ignores the new files.
 
-**Downloading.** Shared feeds are fetched on the owner's schedule, as today. The result is stored in the owner's
-database first, then in each reader's, with the same code.
+**Downloading.** Each reader's turn is today's turn, with their own schedule. A feed someone fetched a moment ago isn't
+downloaded again: the next reader gets the same copy.
 
-- Sites are asked "only if changed" when everyone who follows the feed has the same version. If a reader is behind (new,
-  back from a pause, or their last write failed), the feed is downloaded in full and they catch up.
-- An error in one reader's database is logged and skipped. The others carry on.
-- Adding a reader makes the feeds download once straight away, so the owner gets that round a little early.
+- **The owner never gets a copy**, and always asks the site as today. So readers can't change the owner's news.
+- The copy is kept in memory only. After a restart a feed may be downloaded once more.
+- A reader who has an older version takes the new copy at once, so everyone's schedule falls into step.
+- The public-addresses check (below) comes before the copy, or a reader could read the owner's home feeds.
+- An error in one reader's turn is logged and skipped. The others carry on.
 
-**Settings.** A reader sees the shared `config.yaml` with their own settings on top:
-
-- feeds they added, and shared feeds they switched off
-- **muted, always-shown and watched words**, which start empty. A word the owner mutes is muted only for the owner.
-- **language of the AI's texts, country and city**, which start as the owner's
-- score limit, calibration mode, read on scroll and follow lately
-
-The last three groups never touch the owner's news. Tried with one reader in German and living in Graz, and with
-different words for each: the owner's database stayed identical both times. The day the budget counts by stays the
+**Settings.** Each reader's `config.yaml` has today's format, with **no new keys**. The parts about the AI service,
+budget and network come from the owner's file, unless the reader uses their own key. The day the budget counts by is the
 owner's. Menus are in English for everyone, and headlines stay in the article's language.
 
-**No new keys in `config.yaml`**, because older releases reject keys they don't know. Readers never write to it.
+**A new reader** goes through the same first-run setup as a new install. The owner can offer some of their
+own feeds to start with: they tick which ones, from a list that shows the full addresses, and nothing is ticked at
+first. NewsNest can't tell which addresses hold a secret.
 
-**What the owner does for everyone** must reach every database: renaming, moving or deleting a section, and later
-database updates and regrouping. Each database is updated and backed up on its own. If a reader's update fails, only
-that reader is locked out, with a message.
-
-**Sources on trial** stay the owner's at first.
+**Updates.** Each database is updated and backed up on its own. If a reader's update fails, only that reader is locked
+out, with a message.
 
 **Login.** The owner's password stays `NEWSNEST_PASSWORD`, and the session cookie is worked out as today, so nobody is
 logged out by the update. Other readers get a name and a password. The login page asks for a name only when there is
@@ -115,38 +121,44 @@ more than one reader, and an empty name still means the owner.
 that reader out everywhere. Readers can change their own, after typing the current one. An owner who forgets theirs
 changes `NEWSNEST_PASSWORD` on the server, as today.
 
-**Own feeds.** Every reader can add RSS feeds. They are stored only in that reader's database.
+**Limits on feeds.** Each reader has a maximum number of feeds, and a limit on size and time for each, so one can't hold
+up the others. A failing feed is shown to its reader only: it never raises the owner's banner or turns `/health` to
+degraded. The owner runs the server and can see every reader's files. The page says so.
 
-- They are fetched after the shared feeds, with a limit on time, size and number of feeds, so a slow one can't hold up
-  the owner's news. Two readers with the same feed each download it.
-- An address that is already shared isn't added again. If the owner shares it later, the reader's own one stops.
-- One that fails is shown to its reader only. It never raises the owner's banner or turns `/health` to degraded.
-- The owner can see and remove readers' feeds. The add form says so.
-
-**Roles.** The owner manages the shared feeds, settings, AI, status, backup and readers. Other readers get the feed,
-their own profile and their own feeds. Every route is marked public, reader or owner; an unmarked one is refused, and a
-test goes through all of them.
+**Roles.** Every reader manages their own feeds, sections, words and profile. The owner also manages the server's AI,
+the network settings, status, backup and readers. Every route is marked public, reader or owner; an unmarked one is
+refused, and a test goes through all of them.
 
 **AI.** The owner's turn comes first, with exactly today's calls. Then each reader gets a turn.
 
 - Scoring runs once per reader, because interests differ. It costs about the same for each.
-- Key points: when the owner already has them for the same article **in the reader's language**, a reader gets a copy,
-  and their own "For you" line from a small batched call. Otherwise the reader's own call writes both, as today. **The
-  owner never gets a copy**, so readers can't change the owner's texts.
-- Readers never copy from each other. The owner's interests are in the prompt that wrote a copied text. The prompt
-  asks for facts only, and the "For you" line isn't copied.
+- Key points: a reader gets a copy of the owner's when both follow the same feed address, in the same language. Their own
+  "For you" line comes from a small batched call. Otherwise the reader's own call writes both, as today.
+- Knowing a link isn't enough to get a copy, or a reader could look up texts from the owner's private feeds.
+- The owner never gets a copy, and readers never copy from each other. The owner's interests are in the prompt that
+  wrote a copied text. The prompt asks for facts only, and the "For you" line isn't copied.
 - A reader away for 7 days is paused, to save AI calls. The owner never is.
 
-**Who pays.** There is one AI key, the owner's.
+**Which AI key.** Two people decide, each about their own money:
 
-- `budget.daily_usd` stays the hard limit for everyone together, added up over all databases.
-- The owner gives each other reader a daily limit inside it. 0 means no AI: that reader's feed is newest first.
+| Who | Decides |
+|---|---|
+| The owner, for each reader | May they use the server's key? No, or yes up to an amount per day |
+| The reader | Server's key (if allowed), their own key, or no AI |
+
+- The owner must answer when adding a reader. Nothing is filled in, because it spends the owner's money.
+- **Never switch by itself.** When a reader's own key fails or reaches its limit, their stories stay unscored with a
+  message. Falling back to the server's key would spend the owner's money without asking.
+- No AI means newest first, with no key points.
+- `budget.daily_usd` stays the hard limit for everyone on the server's key together. A reader with their own key has
+  their own budget and doesn't count towards it. They can also choose their own model.
 - Each database already records its own AI calls, so **Settings → Readers** can show what each reader cost.
-- A reader who reaches their limit stops only their own AI. The owner sees no banner for it.
-- The page warns when the limits leave too little of the total for the owner.
+- A reader who reaches their limit stops only their own AI. The owner sees no banner for it. The page warns when the
+  limits leave too little of the total for the owner.
 - Limits are in dollars, so they do nothing for a free local model.
-- Later, if asked for: a reader's own key. That needs its own design, because keys are only in the server's environment
-  today. Custom AI addresses stay the owner's, or a reader could reach into the home network.
+- Own keys work with a fixed list of services. Other addresses stay the owner's, or a reader could reach into the home
+  network. A key is stored in `accounts.db`, never shown again and left out of every download. It isn't hidden from
+  whoever runs the server, and the page says so.
 
 **Backup.** Today's download holds only the owner's database. With readers it must offer everything in one file, and
 `docs/install.md` must explain restoring one reader. Each reader may download their own.
@@ -163,8 +175,7 @@ test goes through all of them.
   that changes its answer in between gets through (tried: it does). The check must be made on the address actually
   connected to, as Miniflux does. Tried: it can be done without a new dependency. With an outgoing proxy the proxy does
   the lookup, so there it stays a check on the name.
-- **Icons.** Shared icons come from the owner's database. `/icon/{source_id}` must not show or confirm another reader's
-  own feeds.
+- **Copies of feeds and key points** only after the check above, and only for the same feed address.
 
 ## Steps
 
@@ -175,9 +186,9 @@ Each is one pull request that is safe to ship alone.
 | 0a | `fix/ai-offline-retries` ([#103](https://github.com/Lucifix/newsnest/issues/103)), any time | Stories survive an AI outage |
 | 0b | `fix/failed-backups` ([#104](https://github.com/Lucifix/newsnest/issues/104)), any time | A full disk can't push out good backups |
 | 1 | `refactor/reader-context`: one place says who it's for, always the owner | Nothing |
-| 2 | `refactor/reader-turns`: one download stored for several readers, a turn for each, total budget | Nothing |
-| 3 | `feature/reader-accounts`: names, login, roles, limits, backup, the leaks above | **Settings → Readers** |
-| 4 | `feature/reader-feeds`: own feeds, and switching off shared ones | **My feeds** for each reader |
+| 2 | `refactor/reader-turns`: a turn for each reader, one download, copied key points, total budget | Nothing |
+| 3 | `feature/reader-accounts`: names, login, roles, setup, server's key or no AI, backup, the leaks above | **Settings → Readers** |
+| 4 | `feature/reader-ai-keys`: readers can use their own AI key | **My AI key** for each reader |
 | 5 | Optional: sign-in by a trusted proxy header | Off by default |
 
 No step changes the owner's database, so none needs a waiting period or a special release.
@@ -211,7 +222,7 @@ Read in their code and docs on 23 December 2026, plus the OWASP pages on
 | [Miniflux](https://github.com/miniflux/v2) | Feeds and articles copied per user | The same |
 | | Only the hash of a session is stored | The same |
 | | Checks for private addresses when connecting | The same |
-| [Jellyfin](https://github.com/jellyfin/jellyfin) | One shared library, watched state per user | Shared feeds, own state |
+| [Jellyfin](https://github.com/jellyfin/jellyfin) | One shared library, watched state per user | Different: news feeds are personal |
 | | The last administrator can't be removed | The owner can't be removed |
 | | Can disable an account after wrong passwords | Slows down instead, so nobody gets locked out |
 
@@ -222,8 +233,8 @@ None of them scores with AI, so the limits and copied key points have no example
 - Real feeds, a real AI and a real database. The prototype used made-up ones.
 - Speed and disk use with several readers on a Raspberry Pi. In the prototype the slowest turn of the scheduler took
   about three times as long with three people, on a fast machine.
-- Login, limits per reader in the settings, and the service worker: designed here, not built.
-- Moving or deleting a section with several readers, and people reading while the scheduler runs.
+- Login, setup for a new reader, storing keys, and the service worker: designed here, not built.
+- People reading while the scheduler runs, with several readers.
 - The new address check against real public sites: only that it blocks private ones was tried.
 
 ## Not in this plan
@@ -236,10 +247,9 @@ None of them scores with AI, so the limits and copied key points have no example
 
 ## Decided
 
-- One database per reader.
-- Readers can add their own feeds.
+- Everyone has their own database, feeds, sections and settings.
 - Muted and watched words, language of the AI's texts, country and city are each reader's own.
-- One AI key, the owner's, with a daily limit per reader. Own keys may come later.
+- The server's AI key with a daily limit per reader comes first (step 3), own keys right after (step 4).
 
 ## Decisions to confirm
 
