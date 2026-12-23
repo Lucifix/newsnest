@@ -132,8 +132,8 @@ Each is one pull request that is safe to ship alone.
 
 | # | Pull request | What users notice |
 |---|---|---|
-| 0a | `fix/ai-offline-retries` | Stories survive an AI outage |
-| 0b | `fix/failed-backups` | A full disk can't push out good backups |
+| 0a | `fix/ai-offline-retries` ([#103](https://github.com/Lucifix/newsnest/issues/103)), any time | Stories survive an AI outage |
+| 0b | `fix/failed-backups` ([#104](https://github.com/Lucifix/newsnest/issues/104)), before step 2 | A full disk can't push out good backups |
 | 0c | Merge #102 (event labels) first; it changes the same queries | Fewer unrelated stories on one card |
 | 1 | `refactor/reader-state`: all reader SQL into one module, on **today's** layout | Nothing |
 | 2 | `refactor/reader-storage`: the migration | Nothing (one backup, slightly slower first start) |
