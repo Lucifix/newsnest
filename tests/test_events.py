@@ -7,8 +7,9 @@ from fastapi.testclient import TestClient
 
 from newsnest.ai import AIClient
 from newsnest.config import Source
-from newsnest.db import connect, migrate
-from newsnest.events import active_events_text, normalize_label, run_labeling
+from newsnest.db import connect, iso, migrate
+from newsnest.events import (ACTIVE_WINDOW, HUB_MAX_STORIES, HUB_MIN_STORIES, active_events_text, align_stories, drop_hubs,
+                             normalize_label, run_labeling)
 from newsnest.feed import build_feed
 from newsnest.models import Item
 from newsnest.pipeline import ingest
@@ -57,6 +58,29 @@ def labelling_handler(labels: dict[str, str]):
 def test_label_normalization():
     assert normalize_label("PHP2Shell Vulnerability!") == "php2shell-vulnerability"
     assert normalize_label("") is None and normalize_label(None) is None and normalize_label("none") is None
+
+
+@pytest.mark.parametrize("answer", [
+    "other", "Not applicable", "not-active-or-distinct-from-batch", "no-relevant-event", "no event", "0", "2026-12",
+    "This item is about a cinema interview and does not match", "N/A", "autre",
+    "item-event-label", "not-an-active-event", "these-items-have-no-matching-active-event-label", "our-interests-0",
+    "local-news", "french-business-news"])
+def test_answers_that_name_no_event_are_not_labels(answer):
+    assert normalize_label(answer) is None
+
+
+@pytest.mark.parametrize("label", [
+    "no-kings-protests", "not-guilty-verdict-trial", "other-side-film-release", "news-corp-takeover",
+    "no-confidence-vote-france", "the-story-of-film-festival", "article-49-3-budget", "112-emergency-line-outage",
+    "event-horizon-telescope-image", "unknown-soldier-tomb-vandalised", "nicolas-sarkozy-corruption-trial"])
+def test_real_events_keep_their_label(label):
+    assert normalize_label(label) == label
+
+
+def test_a_placeholder_already_stored_is_not_offered_again(db, cfg):
+    for sid, event in (("a", "other"), ("b", "php2shell")):
+        db.execute("UPDATE items SET event = ? WHERE id = ?", (event, add(db, cfg, sid, f"Title {event}")))
+    assert active_events_text(db) == "php2shell"
 
 
 def test_scoring_stores_event_and_shows_active_events_to_claude(db, cfg):
@@ -116,3 +140,77 @@ def test_backlog_labelling_labels_old_scored_items_and_reuses_labels(db, cfg):
     assert run_labeling(db, cfg, ai) == {"labelled": 0}  # nothing left; no extra call
     assert len(ai.client.messages.calls) == 1
     assert ids  # keep flake quiet
+
+
+def test_an_item_about_no_event_is_asked_once(db, cfg):
+    add(db, cfg, "a", "Ten ways to clean an oven")
+    db.execute("UPDATE items SET score_status='scored'")
+    ai = AIClient(cfg, db, fake_client(labelling_handler({"oven": "none"})))
+    for _ in range(2):
+        assert run_labeling(db, cfg, ai) == {"labelled": 0}
+    assert len(ai.client.messages.calls) == 1
+
+
+def stories(db, cfg, labels_of_each, when=NOW):
+    """One story per entry, with one article per label in it."""
+    n = db.execute("SELECT COUNT(*) FROM items").fetchone()[0]
+    for labels in labels_of_each:
+        ids = []
+        for label in labels:
+            n += 1
+            ids.append(add(db, cfg, "abcde"[n % 5], f"word{n}x thing{n}y place{n}z", when))
+            db.execute("UPDATE items SET event = ? WHERE id = ?", (label, ids[-1]))
+        marks = ",".join("?" * len(ids))
+        db.execute(f"UPDATE items SET story_id = (SELECT story_id FROM items WHERE id = ?) WHERE id IN ({marks})",
+                   (ids[0], *ids))
+
+
+@pytest.mark.parametrize("count, articles, dropped", [
+    (HUB_MIN_STORIES, 1, True),         # every article its own story: nothing in common
+    (HUB_MIN_STORIES, 3, False),        # a real event: headlines match
+    (HUB_MIN_STORIES - 1, 1, False),    # too few to tell
+    (HUB_MAX_STORIES, 4, True)])        # headlines match, but too wide for one card
+def test_a_label_that_joins_unrelated_articles_is_dropped(db, cfg, count, articles, dropped):
+    stories(db, cfg, [["hub"] * articles] * count)
+    assert drop_hubs(db) == int(dropped)
+    left = db.execute("SELECT COUNT(*) FROM items WHERE event = 'hub'").fetchone()[0]
+    assert left == (0 if dropped else count * articles)
+
+
+def test_a_story_with_two_labels_does_not_chain_their_cards(db, cfg):
+    stories(db, cfg, [["one", "one", "two"], ["two"], ["three", "two"], ["x1", "x2", "x3"], ["one", None]])
+    assert len(build_feed(db, cfg, SOURCES).items) == 2  # a chain: one, two and three in a single card
+    assert align_stories(db) == 3
+    labels = [r["labels"] for r in db.execute(
+        "SELECT GROUP_CONCAT(DISTINCT event) AS labels FROM items GROUP BY story_id ORDER BY MIN(id)")]
+    assert labels == ["one", "two", "three", None, "one"]  # most articles; a tie: the first; no half: none
+    assert len(build_feed(db, cfg, SOURCES).items) == 4
+    assert align_stories(db) == 0
+
+
+OLD = NOW - ACTIVE_WINDOW - timedelta(hours=1)
+
+
+def test_a_long_running_event_keeps_its_label(db, cfg):
+    """Over 20 stories in all, a few of them recent: only the active window counts."""
+    stories(db, cfg, [["eu-ai-act"]] * (HUB_MAX_STORIES + 5), OLD)
+    stories(db, cfg, [["eu-ai-act"]] * 3)
+    assert drop_hubs(db) == 0
+    assert db.execute("SELECT COUNT(*) FROM items WHERE event = 'eu-ai-act'").fetchone()[0] == HUB_MAX_STORIES + 8
+
+
+def test_dropping_a_label_leaves_older_articles_alone(db, cfg):
+    stories(db, cfg, [["hub"]] * 2, OLD)
+    stories(db, cfg, [["hub"]] * HUB_MIN_STORIES)
+    assert drop_hubs(db) == 1
+    left = db.execute("SELECT fetched_at FROM items WHERE event = 'hub'").fetchall()
+    assert len(left) == 2 and all(r["fetched_at"] < iso(NOW - ACTIVE_WINDOW) for r in left)
+
+
+def test_aligning_a_story_counts_and_changes_active_articles_only(db, cfg):
+    stories(db, cfg, [["old", "old", "old"]], OLD)
+    stories(db, cfg, [["one", "one", "two"]])
+    db.execute("UPDATE items SET story_id = (SELECT MIN(story_id) FROM items)")
+    assert align_stories(db) == 1
+    assert [r["event"] for r in db.execute("SELECT event FROM items ORDER BY id")] == ["old"] * 3 + ["one"] * 3
+    assert align_stories(db) == 0
