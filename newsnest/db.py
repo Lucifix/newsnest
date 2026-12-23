@@ -8,7 +8,11 @@ copied to backups/ next to it, and a database written by a newer release is refu
 
 from __future__ import annotations
 
+import errno
 import json
+import logging
+import os
+import shutil
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -16,6 +20,8 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from newsnest.bootstrap import data_dir
+
+log = logging.getLogger(__name__)
 
 MIGRATIONS: list[str] = [
     # 1: initial schema
@@ -307,10 +313,15 @@ def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
 
 
 BACKUPS_KEPT = 3
+BACKUP_GLOB = "newsnest-*-v*.db"
 
 
 class SchemaTooNew(RuntimeError):
     """The database was upgraded by a newer release than this one (a rollback): running on would misread it."""
+
+
+class BackupFailed(RuntimeError):
+    """The copy taken before an upgrade could not be written, so the upgrade did not run."""
 
 
 def migrate(conn: sqlite3.Connection) -> int:
@@ -340,17 +351,75 @@ def backup_dir(conn: sqlite3.Connection) -> Path | None:
 
 def backup_before_migrating(conn: sqlite3.Connection, version: int) -> Path | None:
     """Copy the database before its schema changes, so a bad release can be undone by putting the copy back.
-    Keeps the newest BACKUPS_KEPT copies. A failure raises, and the migrations then don't run."""
+    Keeps the newest BACKUPS_KEPT copies. A failure raises and leaves no file, and the migrations then don't run."""
     folder = backup_dir(conn)
     if folder is None:
         return None
-    folder.mkdir(exist_ok=True)
     # the timestamp leads so that sorting by name is sorting by age
     dest = folder / f"newsnest-{utcnow():%Y%m%d-%H%M%S}-v{version}.db"
-    conn.execute("VACUUM INTO ?", (str(dest),))  # a consistent copy, WAL included, safe while others read
-    for old in sorted(folder.glob("newsnest-*-v*.db"))[:-BACKUPS_KEPT]:
+    partial = dest.with_name(dest.name + ".partial")  # not a name BACKUP_GLOB finds, so it never counts as a backup
+    try:
+        folder.mkdir(exist_ok=True)
+        _remove_broken_backups(folder)  # first: on a full disk this may be the space the new copy needs
+        conn.execute("VACUUM INTO ?", (str(partial),))  # a consistent copy, WAL included, safe while others read
+        with open(partial, "rb+") as f:
+            os.fsync(f.fileno())  # VACUUM INTO leaves this to the caller; a complete name means complete on disk
+        partial.replace(dest)
+    except BaseException as e:
+        if folder.is_dir():
+            _remove_partial_backups(folder)
+        if _disk_full(e):
+            size = conn.execute("SELECT (page_count - freelist_count) * page_size "
+                                "FROM pragma_page_count, pragma_freelist_count, pragma_page_size").fetchone()[0]
+            raise BackupFailed(
+                f"Not enough disk space to back up the database before the upgrade: the copy needs about "
+                f"{size / 1e6:.0f} MB in {folder}, and {shutil.disk_usage(folder.parent).free / 1e6:.0f} MB is free. "
+                f"The database was not changed. Free some space and start NewsNest again.") from e
+        raise
+    for old in sorted(folder.glob(BACKUP_GLOB))[:-BACKUPS_KEPT]:
         old.unlink()
     return dest
+
+
+def _disk_full(e: BaseException) -> bool:
+    if isinstance(e, sqlite3.Error):
+        return getattr(e, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL
+    return isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT)
+
+
+def _remove_partial_backups(folder: Path) -> None:
+    for file in folder.glob(BACKUP_GLOB + ".partial*"):  # with its -journal
+        file.unlink(missing_ok=True)
+
+
+def _remove_broken_backups(folder: Path) -> None:
+    """Delete what failed backups left: up to 0.9.1 under the name of a finished one, later only when the app was
+    killed halfway. They can't be restored, and would push out good copies."""
+    _remove_partial_backups(folder)
+    for file in folder.glob(BACKUP_GLOB):
+        if not _backup_complete(file):
+            log.warning("removing an unfinished database backup: %s", file)
+            file.unlink()
+    for journal in folder.glob(BACKUP_GLOB + "-journal"):  # only unfinished copies have one
+        journal.unlink()
+
+
+def _backup_complete(file: Path) -> bool:
+    """False when VACUUM INTO was cut off: it writes the header at the very end, then the last pages, and
+    then deletes the journal. True when the file can't be read: that doesn't make it broken."""
+    if file.with_name(file.name + "-journal").exists():
+        return False
+    try:
+        with open(file, "rb") as f:
+            header = f.read(100)
+        size = file.stat().st_size
+    except OSError:
+        return True
+    if len(header) < 100 or not header.startswith(b"SQLite format 3\0"):
+        return False
+    page_size = int.from_bytes(header[16:18], "big")
+    page_size = 65536 if page_size == 1 else page_size  # how the file format writes 64 KB
+    return size >= page_size * int.from_bytes(header[28:32], "big")
 
 
 def _run_script(conn: sqlite3.Connection, sql: str) -> None:
