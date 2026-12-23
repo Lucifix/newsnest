@@ -25,14 +25,17 @@ headlines, product names or lists of examples in parentheses. Keep to about 20 b
 
 PROFILE_FORMAT = f"""\
 Write it as Markdown with two sections, "## Want" and "## Skip", each a list of concrete bullets \
-(e.g. "local traffic, parking and construction", "celebrity gossip"). {BULLET_RULES} English."""
+(e.g. "local traffic, parking and construction", "celebrity gossip"). Keep the section headings \
+exactly as "## Want" and "## Skip", but write the bullets and rationale in {{language}}, even when \
+the rated headlines are in another language. {BULLET_RULES}"""
 
 
 def draft_system(cfg: Config) -> str:
     return f"""\
 You draft a news interest profile for {reader_phrase(cfg)}, from headlines they rated \
 (+ = want, - = don't want). Headlines can be in any language. Infer the underlying interests, \
-generalise from the examples, and do not invent interests the ratings don't support. {PROFILE_FORMAT}"""
+generalise from the examples, and do not invent interests the ratings don't support. \
+{PROFILE_FORMAT.format(language=cfg.scoring.summary_language)}"""
 
 
 
@@ -46,7 +49,14 @@ sharpen vague bullets, and leave everything that still holds alone. Each change 
 "add" (leave old empty), "remove" or "reword" (copy the existing bullet exactly into old, without the \
 leading dash). The reason is one short sentence with the evidence, e.g. "rated up 4 recall stories, \
 two of them scored below the limit". If the profile already explains the ratings, return no changes. \
-{BULLET_RULES}"""
+Write summary, new bullet text and reasons in {{language}}, even when the source headlines or current \
+profile are in another language. Keep op and section values in their required schema form, copy old \
+bullets exactly, and keep any "## Want" and "## Skip" headings unchanged. {BULLET_RULES}"""
+
+
+def proposal_system(cfg: Config) -> str:
+    return PROPOSAL_SYSTEM.format(language=cfg.scoring.summary_language)
+
 
 SCHEMA = {
     "type": "object",
@@ -147,7 +157,7 @@ def weekly_proposal(conn: sqlite3.Connection, cfg: Config, ai: AIClient) -> int 
     file_text = read_profile("interests.md")
     current = strip_comments(file_text)
     result = ai.call(purpose="profile_proposal", model=cfg.scoring.profile_model,
-                     system=[{"type": "text", "text": PROPOSAL_SYSTEM}],
+                     system=[{"type": "text", "text": proposal_system(cfg)}],
                      messages=[{"role": "user", "content":
                                 f"<current_profile>\n{current}\n</current_profile>\n\n<ratings>\n" + "\n".join(lines)
                                 + "\n</ratings>\n\n<missed>\n" + ("\n".join(miss_lines) or "(none)") + "\n</missed>"

@@ -152,6 +152,7 @@ class ScoringCfg(_Strict):
     # Write key points on their own for stories scoring >= summary_threshold. Off: only when you tap Key points
     auto_summaries: bool = True
     top_story_importance: int = 8
+    # Language of all reader-visible free text written by the AI.
     summary_language: str = "English"
     calibration_mode: bool = True
     # Fixed list so "news by category" stays a handful of sections; the AI must pick one of these
