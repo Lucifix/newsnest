@@ -78,9 +78,18 @@ database first, then in each reader's, with the same code.
 - An error in one reader's database is logged and skipped. The others carry on.
 - Adding a reader makes the feeds download once straight away, so the owner gets that round a little early.
 
-**Settings.** A reader sees the shared `config.yaml` with their own changes on top: feeds they switched off, feeds they
-added, score limit, calibration mode, read on scroll, follow lately. **No new keys in `config.yaml`**, because older
-releases reject keys they don't know. Readers never write to it.
+**Settings.** A reader sees the shared `config.yaml` with their own settings on top:
+
+- feeds they added, and shared feeds they switched off
+- **muted, always-shown and watched words**, which start empty. A word the owner mutes is muted only for the owner.
+- **language of the AI's texts, country and city**, which start as the owner's
+- score limit, calibration mode, read on scroll and follow lately
+
+The last three groups never touch the owner's news. Tried with one reader in German and living in Graz, and with
+different words for each: the owner's database stayed identical both times. The day the budget counts by stays the
+owner's. Menus are in English for everyone, and headlines stay in the article's language.
+
+**No new keys in `config.yaml`**, because older releases reject keys they don't know. Readers never write to it.
 
 **What the owner does for everyone** must reach every database: renaming, moving or deleting a section, and later
 database updates and regrouping. Each database is updated and backed up on its own. If a reader's update fails, only
@@ -121,9 +130,9 @@ test goes through all of them.
 **AI.** The owner's turn comes first, with exactly today's calls. Then each reader gets a turn.
 
 - Scoring runs once per reader, because interests differ. It costs about the same for each.
-- Key points: when the owner already has them for the same article, a reader gets a copy, and their own "For you" line
-  from a small batched call. Otherwise the reader's own call writes both, as today. **The owner never gets a copy**, so
-  readers can't change the owner's texts.
+- Key points: when the owner already has them for the same article **in the reader's language**, a reader gets a copy,
+  and their own "For you" line from a small batched call. Otherwise the reader's own call writes both, as today. **The
+  owner never gets a copy**, so readers can't change the owner's texts.
 - Readers never copy from each other. The owner's interests are in the prompt that wrote a copied text. The prompt
   asks for facts only, and the "For you" line isn't copied.
 - A reader away for 7 days is paused, to save AI calls. The owner never is.
@@ -221,7 +230,6 @@ None of them scores with AI, so the limits and copied key points have no example
 
 - Translating the interface. It's a separate topic with its own decision.
 - A public service for strangers: no sign-up page, email or abuse protection.
-- Several cities or languages in one household: region and language stay shared.
 - Moving the household's own version over. It keeps all readers in one database, so it needs a script that splits it.
   Their layout is numbered 22. Before NewsNest's own layout gets to 20, it must learn to refuse such a database, or it
   would open it without a word.
@@ -230,13 +238,12 @@ None of them scores with AI, so the limits and copied key points have no example
 
 - One database per reader.
 - Readers can add their own feeds.
+- Muted and watched words, language of the AI's texts, country and city are each reader's own.
 - One AI key, the owner's, with a daily limit per reader. Own keys may come later.
 
 ## Decisions to confirm
 
-1. **Watches and mutes are shared** at first: a word the owner mutes is muted for everyone. With one database per
-   reader, splitting them later is easy.
-2. **There is one administrator, the owner.** The household's version allows several.
-3. **The proxy header (step 5) waits** until accounts have been out for a release. A mistake there lets anyone in, but
+1. **There is one administrator, the owner.** The household's version allows several.
+2. **The proxy header (step 5) waits** until accounts have been out for a release. A mistake there lets anyone in, but
    the household signs in this way and can't switch over without it.
-4. **A reader away for 7 days is paused**, the owner never.
+3. **A reader away for 7 days is paused**, the owner never.
