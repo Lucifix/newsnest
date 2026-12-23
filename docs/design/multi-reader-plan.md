@@ -28,7 +28,7 @@ same AI calls and cost, same login, same files in `config/`. Every step below ha
 |---|---|
 | Fetching, article text, stories, event labels | Scores, reason, AI category, matched interest |
 | Key points (lede, bullets, depth), search index | The "For you" line (`summary_why`) |
-| Sources, sections, icons, sources on trial | Read, seen, opened, saved, hidden, rating, view time |
+| Fetching state, sections, icons, sources on trial | Which sources they follow. Read, seen, opened, saved, hidden, rating, view time |
 | `config.yaml`: region, language, AI, budget, watches, mutes | Feedback, weights, levels, suggestions, misses, drift |
 | | `interests.md`, `seed_examples.md`, feed sessions |
 | | Four settings: score limit, calibration mode, read on scroll, follow lately |
@@ -64,10 +64,29 @@ reject keys they don't know.
 
 **Login.** The owner's password stays `NEWSNEST_PASSWORD`, and the session cookie is worked out as today, so
 nobody is logged out by the update. Other readers get a name and a password (scrypt, from the standard
-library). The login page asks for a name only when there is more than one reader.
+library). The login page asks for a name only when there is more than one reader. Wrong passwords slow down
+further tries for that name, also when many are sent at once.
 
-**Roles.** The owner manages sources, settings, AI, status, backup and readers. Other readers get the feed and
-their own profile. Every route is marked public, reader or owner; an unmarked one is refused, and a test goes
+**Forgotten password.** There are no reset emails: NewsNest doesn't send mail. The owner sets a new password for a
+reader in **Settings → Readers**, which logs that reader out everywhere. Readers can change their own. An owner
+who forgets theirs changes `NEWSNEST_PASSWORD` on the server, as today.
+
+**Own feeds.** Every reader can add RSS feeds.
+
+- The owner's feeds stay in `config.yaml` and everyone follows them unless they switch one off. With no other
+  readers, that is exactly today's behaviour.
+- A feed another reader adds is stored in the database, like sources on trial already are, and only that reader
+  follows it at first. Readers never write to `config.yaml`, so they can't break it.
+- A feed is fetched once however many follow it. Adding an address NewsNest already has just follows it. A
+  reader's feed that nobody follows any more is no longer fetched.
+- `reader_items` rows are made only for followers, so a feed costs scoring calls only for the people who follow it.
+- Articles from sources a reader doesn't follow are left out everywhere: feed, cards, search, archive and direct
+  links. Otherwise one person's feeds would show up in another's search.
+- Each reader has a maximum number of feeds, because the AI budget is shared.
+- The owner sees every feed in the list, to be able to fix or remove a broken one. The add form says so.
+
+**Roles.** The owner manages the shared feeds, settings, AI, status, backup and readers. Other readers get the
+feed, their own profile and their own feeds. Every route is marked public, reader or owner; an unmarked one is refused, and a test goes
 through all 59 routes.
 
 **AI.** Scoring runs once per reader in turns, one batch each, under the one shared budget.
@@ -90,6 +109,7 @@ through all 59 routes.
 - **Database download.** It contains everyone's reading and the password hashes: owner only.
 - **Missed this.** It fetches any pasted link, including addresses inside the home network. That's fine for the
   owner; for others it needs the public-hosts-only check the feed finder already has.
+- **Feeds added by readers.** The same check, on every fetch and redirect, not only when the feed is added.
 - **Clearing all sessions.** Changing a level deletes every feed session; it must only delete that reader's.
 
 ## Steps
@@ -105,7 +125,7 @@ Each is one pull request that is safe to ship alone.
 | 2 | `refactor/reader-storage`: the migration | Nothing (one backup, slightly slower first start) |
 | 3 | `refactor/reader-argument`: profile files, settings, drift, sessions and scoring take a reader | Nothing |
 | 4 | `feature/reader-accounts`: names, login, roles, the leaks above, the "For you" batch | **Settings → Readers** |
-| 5 | `feature/followed-sources`: a reader can leave out sources | A switch per source |
+| 5 | `feature/reader-feeds`: readers add their own feeds and switch off shared ones | **My feeds** for each reader |
 | 6 | Optional: sign-in by a trusted proxy header | Off by default |
 
 **0a and 0b are bugs on `main` today**, found while planning:
@@ -121,7 +141,7 @@ helpers while the layout is still the old one. Step 2 then changes the storage a
 tests themselves stay untouched.
 
 **Releases.** 0.10.0 after step 2, alone, so a storage problem shows up before anything is built on it. Leave it
-out for about two weeks, then 0.11.0 with steps 3 and 4. The notes for 0.10.0 must say that going back needs the
+out for about two weeks, then 0.11.0 with steps 3 to 5. The notes for 0.10.0 must say that going back needs the
 backup.
 
 ## The migration (step 2)
@@ -174,9 +194,13 @@ the same. Once NewsNest reaches 22, it would open such a database without a word
 - Watches and mutes per reader. They're matched once, when an article arrives; splitting them can come later.
 - Several cities or languages in one household: region and language stay shared.
 
+## Decided
+
+- Readers can add their own feeds (step 5).
+
 ## Decisions to confirm
 
 1. **Watches and mutes are shared** at first: a word the owner mutes is muted for everyone.
-2. **Only the owner manages sources and settings.** The household's version allows several administrators.
+2. **There is one administrator, the owner.** The household's version allows several.
 3. **The proxy header (step 6) waits** until accounts have been out for a release. A mistake there lets anyone in,
    but the household signs in this way and can't switch over without it.
