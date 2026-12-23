@@ -97,8 +97,22 @@ through all 59 routes.
   left to batch, so there is no extra call.
 - A reader away for 7 days is paused, to save AI calls. **The owner is never paused**: today NewsNest keeps
   scoring while you're on holiday, and that stays.
-- Each reader costs about as much as the first for scoring. The page for adding one says so, because with the
-  default $0.50 a day the owner could otherwise start seeing unscored stories.
+
+**Who pays.** There is one AI key, the owner's, and `budget.daily_usd` stays the hard limit for everyone together.
+
+- Inside it, the owner gives each other reader a daily limit. 0 means no AI: that reader's feed is newest first.
+- A reader's own work counts towards their limit: scoring, their "For you" lines, suggestions, Missed this and
+  key points they ask for. Automatic key points and event labels are shared and count only towards the total.
+- A reader who reaches their limit stops only their own AI work. Today reaching the budget stops every AI step,
+  so this needs its own error and must not show the owner's "budget reached" banner.
+- Each reader costs about as much as the first for scoring. **Settings → Readers** shows what each one cost today
+  and warns when the limits leave too little of the total for the owner.
+- `ai_calls` gets a `reader_id` in step 2 (empty: shared work). The owner alone has no separate limit, so
+  nothing changes for them.
+- Limits are in dollars, so they do nothing for a free local model; there the turns keep it fair.
+- **Later, if asked for: a reader's own key**, which would pay for that reader's own work. Keys are only in the
+  server's environment today. Readers' keys would be in the database and its backups, so that needs its own
+  design. Custom AI addresses stay the owner's, or a reader could reach into the home network.
 
 ## Leaks to close before a second reader can log in
 
@@ -124,7 +138,7 @@ Each is one pull request that is safe to ship alone.
 | 1 | `refactor/reader-state`: all reader SQL into one module, on **today's** layout | Nothing |
 | 2 | `refactor/reader-storage`: the migration | Nothing (one backup, slightly slower first start) |
 | 3 | `refactor/reader-argument`: profile files, settings, drift, sessions and scoring take a reader | Nothing |
-| 4 | `feature/reader-accounts`: names, login, roles, the leaks above, the "For you" batch | **Settings → Readers** |
+| 4 | `feature/reader-accounts`: names, login, roles, AI limits, the leaks above, the "For you" batch | **Settings → Readers** |
 | 5 | `feature/reader-feeds`: readers add their own feeds and switch off shared ones | **My feeds** for each reader |
 | 6 | Optional: sign-in by a trusted proxy header | Off by default |
 
@@ -182,6 +196,7 @@ the same. Once NewsNest reaches 22, it would open such a database without a word
   each step.
 - **Upgrade from old versions.** Migrate databases built at several older layouts, not only the last one.
 - **Failure.** Stop the migration halfway and run out of disk: the old database must still open.
+- **Limits.** One reader reaching theirs leaves everyone else's scoring running, and the total is never passed.
 - **No leaks (from step 3).** Fill two readers with different marked text, request every page as each, and fail if
   the other's text appears. Do every action as one and check that the other's rows didn't change.
 - **Existing sessions.** A cookie from the release before still works after the update.
@@ -192,11 +207,13 @@ the same. Once NewsNest reaches 22, it would open such a database without a word
 
 - Translating the interface. It's a separate topic with its own decision.
 - Watches and mutes per reader. They're matched once, when an article arrives; splitting them can come later.
+- A public service for strangers: no sign-up page, email or abuse protection.
 - Several cities or languages in one household: region and language stay shared.
 
 ## Decided
 
 - Readers can add their own feeds (step 5).
+- One AI key, the owner's, with a daily limit per reader (step 4). Own keys may come later.
 
 ## Decisions to confirm
 
