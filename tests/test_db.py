@@ -4,7 +4,8 @@ import sqlite3
 
 import pytest
 
-from newsnest.db import BACKUPS_KEPT, MIGRATIONS, SchemaTooNew, _run_script, connect, migrate, transaction
+from newsnest.db import (BACKUPS_KEPT, MIGRATIONS, BackupFailed, SchemaTooNew, _run_script, connect, migrate,
+                         transaction)
 
 
 def version(conn) -> int:
@@ -31,6 +32,37 @@ def at_previous_version(env):
 
 def backups(env):
     return sorted((env.data / "backups").glob("*.db")) if (env.data / "backups").exists() else []
+
+
+def older_backups(env, count=BACKUPS_KEPT):
+    """Good copies from earlier upgrades, oldest first."""
+    folder = env.data / "backups"
+    folder.mkdir(exist_ok=True)
+    files = [folder / f"newsnest-202601{day:02d}-120000-v9.db" for day in range(1, count + 1)]
+    for file in files:
+        copy = sqlite3.connect(file)
+        copy.execute("CREATE TABLE t (x)")
+        copy.commit()
+        copy.close()
+    return files
+
+
+class FullDisk:
+    """A connection whose VACUUM INTO writes half a file and then runs out of space, as SQLite does."""
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    def execute(self, sql, *args):
+        if not sql.startswith("VACUUM INTO"):
+            return self.conn.execute(sql, *args)
+        [[target]] = args
+        for name in (target, target + "-journal"):
+            with open(name, "wb") as f:
+                f.write(bytes(5000))
+        error = sqlite3.OperationalError("database or disk is full")
+        error.sqlite_errorcode = sqlite3.SQLITE_FULL
+        raise error
 
 
 def test_a_fresh_install_takes_no_backup(env):
@@ -60,9 +92,7 @@ def test_an_upgrade_backs_up_the_database_as_it_was(env):
 
 def test_only_the_newest_backups_are_kept(env):
     folder = env.data / "backups"
-    folder.mkdir()
-    for day in range(1, BACKUPS_KEPT + 2):
-        (folder / f"newsnest-202601{day:02d}-120000-v9.db").write_bytes(b"")
+    older_backups(env, BACKUPS_KEPT + 1)
     (folder / "mine.db").write_bytes(b"")  # not ours: left alone
     conn = at_previous_version(env)
     migrate(conn)
@@ -80,6 +110,58 @@ def test_a_failed_backup_stops_the_upgrade(env):
     with pytest.raises(OSError):
         migrate(conn)
     assert version(conn) == len(MIGRATIONS) - 1
+    conn.close()
+
+
+def test_a_full_disk_says_so_and_leaves_nothing_behind(env):
+    conn = at_previous_version(env)
+    good = older_backups(env)
+    for _ in range(3):  # Docker restarting the app
+        with pytest.raises(BackupFailed, match="Not enough disk space.*The database was not changed"):
+            migrate(FullDisk(conn))
+    assert sorted((env.data / "backups").iterdir()) == good
+    assert version(conn) == len(MIGRATIONS) - 1
+    assert migrate(conn) == len(MIGRATIONS)  # space was freed
+    kept = backups(env)
+    assert kept[:-1] == good[1:] and kept[-1].name.endswith(f"-v{len(MIGRATIONS) - 1}.db")
+    conn.close()
+
+
+def test_a_backup_cut_off_by_sqlite_leaves_nothing_behind(env):
+    """The real thing: SQLite hits a file size limit while it writes the copy."""
+    resource = pytest.importorskip("resource")
+    conn = at_previous_version(env)
+    conn.execute("UPDATE items SET snippet = ?", ("x" * 1_000_000,))
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (500_000, limits[1]))
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            migrate(conn)
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+    assert list((env.data / "backups").iterdir()) == []
+    assert version(conn) == len(MIGRATIONS) - 1
+    conn.close()
+
+
+def test_broken_backups_do_not_push_out_good_ones(env):
+    """What failed backups left behind up to 0.9.1, newer than the good copies."""
+    good = older_backups(env)
+    folder = env.data / "backups"
+    whole = good[0].read_bytes()
+    (folder / "newsnest-20260201-120000-v9.db").write_bytes(b"")
+    (folder / "newsnest-20260202-120000-v9.db").write_bytes(bytes(5000))  # the header is written last
+    (folder / "newsnest-20260203-120000-v9.db").write_bytes(whole[:-1])
+    (folder / "newsnest-20260204-120000-v9.db").write_bytes(whole)
+    (folder / "newsnest-20260204-120000-v9.db-journal").write_bytes(b"x")
+    (folder / "newsnest-20260205-120000-v9.db-journal").write_bytes(b"x")  # its .db is already gone
+    (folder / "newsnest-20260206-120000-v9.db.partial").write_bytes(whole)  # killed halfway
+    (folder / "newsnest-20260206-120000-v9.db.partial-journal").write_bytes(b"x")
+    conn = at_previous_version(env)
+    migrate(conn)
+    left = sorted(folder.iterdir())
+    assert left[:-1] == good[1:] and left[-1].name.endswith(f"-v{len(MIGRATIONS) - 1}.db")
     conn.close()
 
 

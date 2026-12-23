@@ -116,7 +116,8 @@ With Docker volumes (the Quick start snippet), copy it in while the container is
 **Automatic backups before upgrades:** when a new release changes the database layout, NewsNest first
 copies the database to `backups/` in your data folder (for example
 `backups/newsnest-20261107-093000-v16.db`, where `v16` is the layout it had). It keeps the three newest
-copies.
+copies. If the copy can't be made, for example because the disk is full, the upgrade doesn't run and NewsNest
+doesn't start: the log says why, and your database stays as it was.
 
 ## Going back to an older release
 
