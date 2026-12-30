@@ -33,14 +33,19 @@ def env(name: str, default: str | None = None) -> str | None:
     return value
 
 
+def env_folder(name: str) -> Path:
+    """CONFIG_DIR or DATA_DIR: the owner's folder, which holds everyone else's in users/."""
+    return Path(env(name, str(REPO_ROOT / {"CONFIG_DIR": "config", "DATA_DIR": "data"}[name])))
+
+
 def config_dir() -> Path:
     """The current user's config folder (newsnest.users)."""
-    return _folder(Path(env("CONFIG_DIR", str(REPO_ROOT / "config"))))
+    return _folder(env_folder("CONFIG_DIR"))
 
 
 def data_dir() -> Path:
     """The current user's data folder."""
-    return _folder(Path(env("DATA_DIR", str(REPO_ROOT / "data"))))
+    return _folder(env_folder("DATA_DIR"))
 
 
 def _folder(base: Path) -> Path:

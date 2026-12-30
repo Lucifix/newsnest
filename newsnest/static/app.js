@@ -1,5 +1,36 @@
 // Progressive enhancement: every action also works as a plain form post.
 
+// ---------- two people on one browser ----------
+// Stories are numbered from 1 for everyone, so a page left open by one person must not mark another's. Login
+// writes whose device this is now in a cookie (only when NewsNest has more than one user); a page made for
+// someone else sends nothing and starts over.
+function someoneElse() {
+  const now = document.cookie.match(/(?:^|;\s*)newsnest_user=([^;]*)/);
+  return Boolean(now) && now[1] !== (document.body.dataset.user || "owner");
+}
+function startOver() { location.replace("/"); }
+{
+  const send = window.fetch.bind(window);
+  window.fetch = (...args) => {
+    if (!someoneElse()) return send(...args);
+    startOver();
+    return new Promise(() => {});
+  };
+  if (navigator.sendBeacon) {
+    const beacon = navigator.sendBeacon.bind(navigator);
+    navigator.sendBeacon = (...args) => someoneElse() || beacon(...args);
+  }
+  document.addEventListener("submit", (event) => {
+    if (!someoneElse()) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    startOver();
+  }, true);
+  const look = () => { if (document.visibilityState === "visible" && someoneElse()) startOver(); };
+  document.addEventListener("visibilitychange", look);
+  window.addEventListener("pageshow", look);
+}
+
 const store = {
   get(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } },
   set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* private mode */ } },

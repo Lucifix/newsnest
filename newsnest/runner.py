@@ -17,6 +17,7 @@ import time
 from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 
+from newsnest.accounts import NotReady, others, prepare
 from newsnest.bootstrap import config_dir, ensure_dirs
 from newsnest.config import Config, LoadedConfig, Source, load_config
 from newsnest.discovery import HOST_SPACING, discovery_sources, retire_candidates
@@ -30,7 +31,7 @@ from newsnest.notify import get_notifier
 from newsnest.models import FetchStatus
 from newsnest.pipeline import ingest, poll_minutes, record_run
 from newsnest import turn
-from newsnest.users import MAX_FEEDS, OWNER, PerUser, acting_as, is_owner, others
+from newsnest.users import MAX_FEEDS, OWNER, PerUser, acting_as, is_owner
 from newsnest.watches import Prefilter
 
 log = logging.getLogger(__name__)
@@ -179,6 +180,10 @@ def tick(force: bool = False, ai: bool = True) -> dict:
     if is_owner():
         return _tick(force, ai)
     with _others_turn, turn.limited():
+        try:
+            prepare()
+        except NotReady as e:   # logged there; their pages say so
+            return {"error": str(e)}
         return _tick(force, ai)
 
 

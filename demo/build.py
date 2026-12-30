@@ -39,6 +39,7 @@ NO_ARTICLE = "This story is made up, so there's no article to open"
 OFF_PREFIXES = [
     ("/search", "Search"), ("/login", "Login"), ("/logout", "Logout"),
     ("/settings/backup", "The database backup"), ("/settings/discover/catalog", "The feed catalog"),
+    ("/settings/users", "Users"),
     ("/health", "The health check"), ("/sw.js", "Offline mode"), ("/manifest.webmanifest", "Installing"),
     ("/offline", "Offline mode"), ("/discovery/", "Discovery"),
 ]

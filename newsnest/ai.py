@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo
 import anthropic
 import openai
 
+from newsnest import accounts
 from newsnest.config import Config, ProviderCfg
 from newsnest.db import dumps, iso, set_meta, utcnow
 from newsnest.users import is_owner
@@ -43,6 +44,34 @@ _FALLBACK_PRICE = PRICES["claude-opus-5-5"]
 _CACHE_RATES = {"anthropic": (1.25, 0.1), "openai": (1.25, 0.5)}
 
 
+@dataclass(frozen=True)
+class Service:
+    """An AI service that users other than the owner can bring their own key for."""
+    name: str
+    base_url: str
+    keys_url: str
+    models: dict[str, tuple[float, float]]   # the ones to choose from, with their prices as in PRICES
+    scoring: str
+    profile: str
+
+
+SERVICES = {
+    "anthropic": Service("Claude", "https://api.anthropic.com", "https://console.anthropic.com/settings/keys", PRICES,
+                         "claude-haiku-5-5", "claude-opus-5-5"),
+    # Not in PRICES: there they would change how the budget counts for owners who use OpenAI without a price of their own
+    "openai": Service("OpenAI", "https://api.openai.com/v1", "https://platform.openai.com/api-keys", {
+        "gpt-6-luna": (0.10, 0.50),
+    }, "gpt-6-luna", "gpt-6-luna"),
+}
+# Others wait for each other, so a silent AI must not take long. The profile jobs think for longer
+USER_TIMEOUT = {"main": 60.0, "profile": 180.0}
+
+
+def known_prices(cfg: Config) -> dict:
+    """The prices the current user's calls count at, before the built-in ones."""
+    return cfg.ai.prices if is_owner() else {**SERVICES["openai"].models, **cfg.ai.prices}
+
+
 class AIError(Exception):
     """Any AI failure that should leave items unscored and show up on the status panel."""
 
@@ -50,6 +79,10 @@ class AIError(Exception):
 class AIUnavailable(AIError):
     """The AI could not be asked at all: no key, no connection, or a server that is down or turns every call away.
     Never the fault of the items in the call, so it must not use up their attempts."""
+
+
+class NoKey(AIUnavailable):
+    """Someone other than the owner who hasn't added a key. That is a choice, not a fault."""
 
 
 class BudgetExceeded(AIError):
@@ -116,11 +149,13 @@ def ai_setup(cfg: Config) -> list[dict]:
     """Which provider and model run each kind of job, for the status and settings pages."""
     tiers = (("main", "Scoring", cfg.scoring.model), ("profile", "Profile", cfg.scoring.profile_model))
     return [{"tier": tier, "label": label, "provider": cfg.ai.for_tier(tier).label, "model": model,
-             "priced": model_price(model, cfg.ai.prices) is not None} for tier, label, model in tiers]
+             "priced": model_price(model, known_prices(cfg)) is not None} for tier, label, model in tiers]
 
 
 def setup_hint(cfg: Config) -> str:
     """What has to be in place before the first AI call."""
+    if not is_owner():
+        return "Scoring starts once you have a profile and an AI key (Settings → AI key)."
     p = cfg.ai
     need = f"{p.key_env} is set" if p.needs_key else f"the AI server at {p.label} is reachable"
     return f"Scoring starts once a profile exists and {need}."
@@ -144,6 +179,48 @@ def _failed_call(e: anthropic.APIError | openai.APIError, message: str) -> AIErr
 
 def _missing_key(p: ProviderCfg) -> AIUnavailable:
     return AIUnavailable(f"{p.key_env} is not set in the container environment")
+
+
+def _own_key(tier: str) -> tuple[ProviderCfg, dict]:
+    """How to reach the AI with the current user's own key. The keys in the environment are the owner's money, and
+    the libraries would quietly use whatever isn't passed: key, address, organisation."""
+    try:
+        own = accounts.ai_key()
+    except accounts.AccountsUnavailable as e:
+        raise AIUnavailable("your AI key can't be read") from e
+    if own is None:
+        raise NoKey("you haven't added an AI key")
+    options = {"api_key": own.key, "base_url": SERVICES[own.provider].base_url, "max_retries": 0,
+               "timeout": USER_TIMEOUT[tier]}
+    if own.provider == "openai":
+        options.update(organization="", project="")
+    return ProviderCfg(provider=own.provider), options
+
+
+def _sdk_client(provider: str, options: dict):
+    """The library's client for a user's own key, without the owner's extra headers from the environment."""
+    if provider == "openai":
+        client = openai.OpenAI(**options)
+        client.organization = client.project = None   # "" kept the environment's out; None sends no header
+    else:
+        client = anthropic.Anthropic(**options)
+    client._custom_headers = {}
+    return client
+
+
+def check_key(provider: str, key: str) -> str | None:
+    """Why this key can't be used, or None. Asks the service for its list of models, which costs nothing."""
+    options = {"api_key": key, "base_url": SERVICES[provider].base_url, "max_retries": 0, "timeout": 15.0}
+    if provider == "openai":
+        options.update(organization="", project="")
+    client = _sdk_client(provider, options)
+    try:
+        client.models.list()
+    except (anthropic.APIStatusError, openai.APIStatusError) as e:
+        return f"{SERVICES[provider].name} doesn't accept this key" if e.status_code == 401 else None
+    except (anthropic.APIConnectionError, openai.APIConnectionError):
+        return f"{SERVICES[provider].name} can't be reached to check the key; try again later"
+    return None
 
 
 class AnthropicBackend:
@@ -277,8 +354,10 @@ class AIClient:
 
     def backend(self, tier: str = "main") -> AnthropicBackend | OpenAIBackend:
         if tier not in self._backends:
-            if self.client is None and not is_owner():   # the keys in the environment are the owner's money
-                raise AIUnavailable("there is no AI key for this user")
+            if self.client is None and not is_owner():
+                own, options = _own_key(tier)
+                self._backends[tier] = _BACKENDS[own.provider](_sdk_client(own.provider, options), own)
+                return self._backends[tier]
             p = self.cfg.ai.for_tier(tier)
             kind = _BACKENDS[p.provider]
             self._backends[tier] = kind(self.client, p) if self.client is not None else kind.connect(p)
@@ -290,7 +369,7 @@ class AIClient:
     def call(self, *, purpose: str, model: str, system: list[dict], messages: list[dict],
              max_tokens: int, effort: str = "low", schema: dict | None = None, tier: str = "main") -> CallResult:
         backend = self.backend(tier)
-        p_in, p_out = model_price(model, self.cfg.ai.prices) or _FALLBACK_PRICE
+        p_in, p_out = model_price(model, known_prices(self.cfg)) or _FALLBACK_PRICE
         prompt_chars = len(json.dumps(system, ensure_ascii=False)) + len(json.dumps(messages, ensure_ascii=False))
         # Rough worst case for this call: ~3 chars per token in, a typical output ceiling out
         estimate = (prompt_chars / 3 * p_in + min(max_tokens, 4000) * p_out) / 1e6
@@ -319,7 +398,7 @@ class AIClient:
         now = utcnow()
         usage = reply.usage if reply is not None else None
         if usage is not None:
-            cost = cost_usd(model, usage, provider=backend.name, prices=self.cfg.ai.prices)
+            cost = cost_usd(model, usage, provider=backend.name, prices=known_prices(self.cfg))
         else:
             # Answered without reporting usage (some local servers): charge the estimate so the cap still holds
             cost = estimate if reply is not None else 0.0

@@ -1,6 +1,6 @@
 """Who the code is working for. That decides which config folder and database it uses (newsnest.bootstrap).
 
-Today there is only the owner. There is no default: code that forgets to say who it works for stops with
+Everyone but the owner is in newsnest.accounts. There is no default: code that forgets to say who it works for stops with
 NoCurrentUser and never quietly uses the owner's files. A request's user is set after the login check
 (newsnest.web); the scheduler, startup and the command-line tools say it themselves.
 """
@@ -46,11 +46,6 @@ def current_user() -> User:
 
 def is_owner() -> bool:
     return current_user() == OWNER
-
-
-def others() -> list[User]:
-    """Everyone but the owner, whose news the second job collects. Nobody yet."""
-    return []
 
 
 @contextmanager

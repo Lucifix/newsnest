@@ -1638,7 +1638,7 @@ input.chipinput:focus { outline: none; }
 .sform textarea { grid-column: 1 / -1; }
 
 /* ---------- status ---------- */
-.tile-status { --h: var(--h3); }
+.tile-status { --h: var(--h3); } .tile-ai { --h: var(--h5); }
 .lead-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
 .lead-dot.ok { background: var(--ok); } .lead-dot.warning { background: var(--warn); } .lead-dot.failing { background: var(--danger); }
 .lead-dot.pending, .lead-dot.disabled { background: var(--surface-3); }

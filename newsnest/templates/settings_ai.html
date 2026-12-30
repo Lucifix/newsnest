@@ -1,0 +1,29 @@
+{% extends "_settings_layout.html" %}
+{% from "_settings_ui.html" import group, action_row, value_select %}
+{% block stitle %}AI key{% endblock %}
+{% block page %}
+{% if ai_key %}
+{% call group('Your key', footnote='NewsNest uses it only for your news. It is stored on this server, so whoever runs the server could read it. It is never shown again.') %}
+  <div class="srow"><span class="srow-main"><span class="srow-title">{{ services[ai_key.provider].name }}</span><span class="srow-sub">A key is set</span></span></div>
+  {{ action_row('/settings/ai/remove', 'Remove the key', kind='danger', confirm='Remove your AI key? New stories then show without scores.') }}
+{% endcall %}
+{% call group('Models', footnote='The profile model runs rarely and is better a strong one. Prices are in dollars for a million tokens, in / out. Your daily limit is in Settings → General.') %}
+  {% for field, title, current in (('model', 'Scoring and key points', cfg.scoring.model), ('profile_model', 'Profile', cfg.scoring.profile_model)) %}
+  <form method="post" action="/settings/ai/models" data-autosubmit class="srow">
+    <span class="srow-main"><span class="srow-title">{{ title }}</span></span>
+    <span class="srow-end">{{ value_select(field, title ~ ' model', current, model_options) }}
+      <noscript><button class="button small secondary" type="submit">Save</button></noscript></span>
+  </form>
+  {% endfor %}
+{% endcall %}
+{% endif %}
+{% call group('Replace the key' if ai_key else 'Add your key',
+              footnote=none if ai_key else 'With a key, the AI scores your stories by your interests and writes key points. You pay the AI service yourself, up to the daily limit in Settings → General. Without a key you see the newest stories first.') %}
+<form method="post" action="/settings/ai/key" class="sform sbody">
+  <label>Service <select name="provider">{% for id, s in services.items() %}<option value="{{ id }}"{% if ai_key and ai_key.provider == id %} selected{% endif %}>{{ s.name }}</option>{% endfor %}</select></label>
+  <label>Key <input type="password" name="key" required autocomplete="off" spellcheck="false"></label>
+  <p class="muted small">Get one at {% for s in services.values() %}<a href="{{ s.keys_url }}" target="_blank" rel="noopener">{{ s.name }}</a>{% if not loop.last %} or {% endif %}{% endfor %}.</p>
+  <button class="button" type="submit">Save key</button>
+</form>
+{% endcall %}
+{% endblock %}

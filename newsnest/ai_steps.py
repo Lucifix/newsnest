@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 
-from newsnest.ai import AIClient, AIError, AIUnavailable, BudgetExceeded, record_ai_failure
+from newsnest.ai import AIClient, AIError, AIUnavailable, BudgetExceeded, NoKey, record_ai_failure
 from newsnest.config import Config
 from newsnest.db import get_meta, loads
 from newsnest.discovery import cap_trial_scoring
@@ -33,6 +33,8 @@ def run_ai_steps(conn: sqlite3.Connection, cfg: Config, notifier: Notifier, forc
     pending = conn.execute("SELECT COUNT(*) AS n FROM items WHERE score_status = 'pending'").fetchone()["n"]
     try:
         ai = AIClient.create(cfg, conn)
+    except NoKey as e:   # their choice: newest first, and no alarm
+        return {"ai": str(e)}
     except AIUnavailable as e:
         # Only an alarm once there is something to do; before onboarding nothing needs AI yet
         if profile_exists() and pending:

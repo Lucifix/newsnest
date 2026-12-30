@@ -1,5 +1,5 @@
 {% extends "_settings_layout.html" %}
-{% from "_settings_ui.html" import group %}
+{% from "_settings_ui.html" import group, expand, action_row %}
 {% block stitle %}App &amp; backup{% endblock %}
 {% block page %}
 {% call group('Install the app') %}
@@ -9,10 +9,23 @@
     <button type="button" class="button" data-install hidden>Install NewsNest</button>
   </div>
 {% endcall %}
-{% call group('Backup', footnote='A single .db file with all items, ratings, saved stories and history. Config and profile files live in the config folder and are not included.') %}
+{% call group('Backup', footnote=('A single .db file with all items, ratings, saved stories and history. ' ~ ('Config and profile files live in the config folder and are not included.' if is_owner else 'Your settings and interests are not included.'))
+              ~ (' Everything: the databases, settings and interests of all users in one .zip, without AI keys. It holds what everyone reads, so keep it safe.' if is_owner and several_users else '')) %}
   <a class="srow sact" href="/settings/backup/database" download><span class="srow-main"><span class="srow-title">Download database backup</span><span class="srow-sub">Consistent copy, safe while NewsNest is running</span></span></a>
+  {% if is_owner and several_users %}<a class="srow sact" href="/settings/backup/everything" download><span class="srow-main"><span class="srow-title">Download everything</span><span class="srow-sub">All users, in one file</span></span></a>{% endif %}
 {% endcall %}
 {% call group('Account') %}
+  {% if not is_owner %}
+  {% call expand('Change password…', accent=false) %}
+  <form method="post" action="/settings/account/password" class="sform">
+    <label>Current password <input type="password" name="current" required autocomplete="current-password"></label>
+    <label>New password <input type="password" name="password" required minlength="8" autocomplete="new-password"></label>
+    <p class="muted small">Your other devices are logged out.</p>
+    <button class="button" type="submit">Change password</button>
+  </form>
+  {% endcall %}
+  {{ action_row('/settings/account/logout', 'Log out everywhere', 'On all your devices, this one too', kind='') }}
+  {% endif %}
   <a class="srow sact sact-danger" href="/logout"><span class="srow-main"><span class="srow-title">Log out</span><span class="srow-sub">Sign this device out</span></span></a>
 {% endcall %}
 {% endblock %}

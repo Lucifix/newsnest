@@ -47,7 +47,9 @@ def collect_status(conn: sqlite3.Connection, loaded: LoadedConfig, now: datetime
 
     late = 5 if is_owner() else 30   # the others wait for each other
     last_tick = parse_iso(get_meta(conn, "last_tick"))
-    if last_tick is None or now - last_tick > timedelta(minutes=late):
+    if last_tick is None and not is_owner():
+        pass   # just added: their first turn is coming
+    elif last_tick is None or now - last_tick > timedelta(minutes=late):
         banner.append(f"The scheduler has not run for over {late} minutes" if last_tick else "The scheduler has not run yet")
     tick_error = get_meta(conn, "tick_error")  # cleared by the next successful tick
     if tick_error:

@@ -7,7 +7,9 @@
   'section_remove': 'Section removed', 'watch_add': 'Watch added', 'watch_remove': 'Watch removed', 'keywords': 'Filters saved',
   'repo_add': 'Repository added', 'repo_remove': 'Repository removed', 'discovery': 'Saved', 'discovery_promote': 'Kept as a regular source', 'discovery_remove': 'Removed from trial',
   'discovery_restore': 'Back on trial', 'discovery_section': 'Section changed', 'applied': 'Changes applied', 'threshold': 'Limit changed', 'calibration_toggle': 'Saved',
-  'interest_add': 'Added', 'interest_edit': 'Saved', 'interest_remove': 'Removed', 'level': 'Saved'} %}
+  'interest_add': 'Added', 'interest_edit': 'Saved', 'interest_remove': 'Removed', 'level': 'Saved',
+  'user_add': 'User added', 'user_password': 'Password set', 'user_logout': 'Logged out everywhere', 'user_remove': 'User removed',
+  'password': 'Password changed', 'ai_key': 'Key saved', 'ai_remove': 'Key removed'} %}
 <div class="settings{% if root %} is-root{% endif %}"{% if saved and not error %} data-toast="{{ saved_msgs.get(saved, 'Saved') }}"{% endif %}>
   {# The menu: the whole screen at /settings on a phone, a sidebar on wider screens #}
   <nav class="snav" aria-label="Settings">
@@ -27,9 +29,11 @@
       {{ link_row('/calibration', 'Calibration', icon='calibration', current=page == 'calibration') }}
       {{ link_row('/status', 'Status', icon='status', value=(banner|length ~ (' problem' if banner|length == 1 else ' problems')) if banner else none,
                   current=page == 'status') }}
+      {% if is_owner %}{{ link_row('/settings/users', 'Users', icon='profile', current=page == 'users') }}{% endif %}
     {% endcall %}
     {% call group('You', icons=true) %}
       {{ link_row('/profile', 'Profile & tuning', icon='profile', current=page == 'profile') }}
+      {% if not is_owner %}{{ link_row('/settings/ai', 'AI key', icon='ai', current=page == 'ai') }}{% endif %}
       {{ link_row('/settings/app', 'App & backup', icon='app', current=page == 'app') }}
       {{ link_row('/settings/about', 'About & report a bug', icon='about', value='v' ~ version, current=page == 'about') }}
     {% endcall %}
