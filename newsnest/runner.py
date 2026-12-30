@@ -17,7 +17,7 @@ import time
 from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 
-from newsnest.accounts import NotReady, others, prepare
+from newsnest.accounts import AccountsUnavailable, NotReady, others, prepare
 from newsnest.bootstrap import config_dir, ensure_dirs
 from newsnest.config import Config, LoadedConfig, Source, load_config
 from newsnest.discovery import HOST_SPACING, discovery_sources, retire_candidates
@@ -240,7 +240,12 @@ def owner_tick() -> dict:
 
 def others_tick() -> None:
     """The second job: everyone but the owner, one after the other. The owner's news never waits for it."""
-    for user in others():
+    try:
+        users = others()
+    except AccountsUnavailable as e:
+        log.error("%s", e)
+        return
+    for user in users:
         try:
             with acting_as(user):
                 tick()

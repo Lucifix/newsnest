@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import re
+import shutil
 import sqlite3
 import stat
 import threading
@@ -167,6 +168,7 @@ def test_a_broken_accounts_file_stops_the_others_only(two, visit, env, app, monk
             assert c.post("/login", data={"password": "owner-password"}, follow_redirects=False).status_code == 303
             assert c.post("/login", data={"name": "Ana", "password": "ana-password"}).status_code == 503
         assert "error" not in runner.owner_tick()
+        runner.others_tick()   # says so in the log and goes on
     (env.data / "accounts.db").write_bytes(good)
     assert ana.get("/").status_code == 200
 
@@ -191,6 +193,53 @@ def test_an_older_database_is_updated_when_first_needed(two, visit):
     with acting_as(two["Ana"]), session() as conn:
         assert conn.execute("SELECT version FROM schema_version").fetchone()[0] == len(MIGRATIONS)
         assert len(list((data_dir() / "backups").glob("*.db"))) == 1
+
+
+def test_an_empty_accounts_file_does_not_stay(app, visit, monkeypatch, env):
+    """Nobody was added after all, or everyone was removed: as before the first user."""
+    def full():
+        raise accounts.NotReady("disk full")
+    with monkeypatch.context() as m:
+        m.setattr(accounts, "prepare", full)
+        with pytest.raises(accounts.AccountError, match="disk full"):
+            accounts.add_user("Ana", "ana-password")
+    assert not accounts.in_use() and not list((env.config / "users").iterdir())
+    ana, ben = accounts.add_user("Ana", "ana-password"), accounts.add_user("Ben", "ben-password")
+    accounts.remove_user(ana)
+    assert accounts.in_use()
+    accounts.remove_user(ben)
+    assert not accounts.in_use()
+    with TestClient(app) as c:
+        assert 'name="name"' not in c.get("/login").text
+
+
+def test_names_and_passwords_match_however_a_device_writes_them(app):
+    import unicodedata
+    accounts.add_user("Žiga", "šifra-šifra")
+    apart = [unicodedata.normalize("NFD", s) for s in ("Žiga", "šifra-šifra")]
+    assert accounts.log_in(*apart, "x") and accounts.log_in("ŽIGA", "šifra-šifra", "y")
+    with pytest.raises(accounts.AccountError, match="already"):
+        accounts.add_user(apart[0], "x" * 9)
+    accounts.add_user("ß" * 40, "long-password")   # longer once compared: "ss"
+    assert accounts.log_in("ß" * 40, "long-password", "x")
+
+
+def test_a_leftover_cookie_of_someone_else_is_put_right(two, visit):
+    """After a while on an older release, which doesn't know that cookie. The page would reload over and over."""
+    owner = visit()
+    owner.cookies.delete("newsnest_user")
+    owner.cookies.set("newsnest_user", two["Ana"].id)
+    assert "newsnest_user=owner" in owner.get("/settings").headers["set-cookie"]
+    ana = visit("Ana")
+    assert "newsnest_user" not in ana.get("/settings").headers.get("set-cookie", "")
+
+
+def test_old_logins_are_cleared_away(two):
+    with accounts._open() as conn:
+        conn.execute("INSERT INTO sessions VALUES ('old', '2020-01-01T00:00:00+00:00', ?)", (two["Ana"].id,))
+    accounts.log_in("Ana", "ana-password", "x")
+    with accounts._open() as conn:
+        assert [r[0] for r in conn.execute("SELECT token FROM sessions WHERE token = 'old'")] == []
 
 
 # ---------- who may do what ----------
@@ -548,10 +597,58 @@ def test_a_backup_says_what_it_could_not_read_and_needs_room(filled, env, monkey
     with zipfile.ZipFile(file) as z:
         assert f"data/users/{filled['Ana'].id}/newsnest.db" in z.read("NOT-IN-THIS-BACKUP.txt").decode()
         assert f"data/users/{filled['Ben'].id}/newsnest.db" in z.namelist()
+    shutil.rmtree(file.parent)   # what the download does once it is sent
     monkeypatch.setattr(export.shutil, "disk_usage", lambda p: SimpleNamespace(free=10))
     with pytest.raises(export.ExportError, match="disk space"):
         export.everything()
     assert not list(env.data.glob(".export-*"))
+
+
+def test_two_backups_at_once_do_not_get_in_each_others_way(filled, env, monkeypatch):
+    first = export.everything()
+    second = export.everything()   # the first may still be on its way to a browser
+    assert first.exists() and second.exists()
+    with export._running:
+        with pytest.raises(export.ExportError, match="already"):
+            export.everything()
+
+
+def test_a_huge_opml_file_is_refused(two, visit):
+    huge = b"<opml><body>" + b" " * 5_000_001
+    r = visit("Ana").post("/discovery/import", files={"file": ("x.opml", huge)}, follow_redirects=False)
+    assert "too%20large" in r.headers["location"]
+
+
+def test_one_users_slow_requests_leave_room_for_the_rest(two, app, monkeypatch):
+    import asyncio
+
+    import httpx
+
+    from newsnest import web
+    running, most, go = [], [], threading.Event()
+
+    def slow(*args):
+        running.append(1)
+        most.append(len(running))
+        go.wait(10)
+        running.pop()
+    monkeypatch.setattr(web, "handle_missed", slow)
+    monkeypatch.setattr(web, "_others_slots", web.Semaphore(web.OTHERS_AT_ONCE))
+    web._slots.clear()
+    token = accounts.new_session(two["Ana"])
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://t", timeout=20) as c:
+            ana = [asyncio.create_task(c.post("/missed", data={"url": "https://x.example/"}, cookies={"newsnest_session": token}))
+                   for _ in range(60)]
+            await asyncio.sleep(1)
+            c.cookies.clear()
+            page = await asyncio.wait_for(c.get("/", cookies={"newsnest_session": web._session_token("owner-password")}), 5)
+            go.set()
+            return page, await asyncio.gather(*ana)
+    page, answers = asyncio.run(run())
+    assert page.status_code == 200 and {r.status_code for r in answers} == {303}
+    assert max(most) == web.AT_ONCE
 
 
 def test_the_scheduler_serves_the_users_in_the_file(two, monkeypatch):

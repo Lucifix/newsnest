@@ -22,6 +22,7 @@ import feedparser  # noqa: E402
 from newsnest.config import Config  # noqa: E402
 from newsnest.fetchers.base import FetchContext, FetchFailed, http_get, make_client  # noqa: E402
 from newsnest.summaries import publisher_marks_paid  # noqa: E402
+from newsnest.users import OWNER, acting_as  # noqa: E402
 
 FLAG = re.compile(r'isAccessibleForFree"?\s*(?::|content=)\s*"?(\w+)', re.I)
 
@@ -55,4 +56,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    with acting_as(OWNER):
+        main()

@@ -120,7 +120,7 @@ def test_extract_article_reports_paid_even_when_only_a_teaser_is_readable(cfg, m
     class Page:
         text = f"<html><head>{PAID_PAGES['article']}</head><body><p>Subscribe to read.</p></body></html>"
         url = "https://news.example/a"
-    monkeypatch.setattr(newsnest.summaries, "http_get", lambda ctx, url: Page())
+    monkeypatch.setattr(newsnest.summaries, "get_page", lambda ctx, url: Page())
     a = newsnest.summaries.extract_article(FetchContext(cfg, None), Page.url)
     assert a.text is None and a.paid
 

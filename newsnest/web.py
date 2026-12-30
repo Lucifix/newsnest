@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from asyncio import Semaphore
+from collections import defaultdict
 import hmac
 from html import escape as html_escape
 from urllib.parse import quote, urlencode, urlsplit
@@ -50,6 +52,7 @@ from newsnest.missed import handle_missed
 from newsnest.profile import PROFILE_FILES, profile_exists, read_profile, strip_comments, write_profile
 from newsnest.packs import LIFESTYLE_INTEREST, LIFESTYLE_PACK, LOCAL_PACKS, add_interest, add_pack, missing_from, pack_for
 from newsnest.profile_ai import draft_profile
+from newsnest.safeweb import MAX_BYTES
 from newsnest.scoring import carry_interest_labels
 from newsnest.sections import Tab, dock_tabs, foreign_local, move_section, refile_items, section_keys, section_labels
 from newsnest.status import collect_status
@@ -190,6 +193,13 @@ def _refusal(request: Request, status: int, title: str, text: str) -> Response:
                         f"<h1>{title}</h1><p>{html_escape(text)}</p><p><a href='/logout'>Log out</a></p>", status_code=status)
 
 
+# The app answers about 40 requests at once. Without a limit, one user with many slow ones open (key points, Missed
+# this) would keep everyone else's pages waiting, the owner's too. More than this wait their turn
+AT_ONCE, OTHERS_AT_ONCE = 6, 24
+_slots: defaultdict[str, Semaphore] = defaultdict(lambda: Semaphore(AT_ONCE))
+_others_slots = Semaphore(OTHERS_AT_ONCE)
+
+
 async def _other_user(request: Request, call_next) -> Response | None:
     """The answer for someone who isn't the owner, or None when they aren't logged in. Their login and their database
     are read in worker threads: here it would hold up everyone's requests."""
@@ -202,9 +212,10 @@ async def _other_user(request: Request, call_next) -> Response | None:
             return None
         if owner_only(request.scope["path"]):
             return _refusal(request, 403, "Only for the owner", "This page is only for whoever runs this NewsNest.")
-        with acting_as(user):
-            await asyncio.to_thread(accounts.prepare)
-            return await call_next(request)
+        async with _slots[user.id], _others_slots:
+            with acting_as(user):
+                await asyncio.to_thread(accounts.prepare)
+                return await call_next(request)
     except accounts.AccountsUnavailable as e:
         log.error("%s", e)
         return _refusal(request, 503, "Logins can't be read", "Only the owner can log in right now. Ask them to look at "
@@ -419,8 +430,13 @@ def template_helpers(loaded: LoadedConfig) -> dict:
 
 def render(request: Request, name: str, conn, loaded: LoadedConfig, **context) -> HTMLResponse:
     status = collect_status(conn, loaded)
-    return templates.TemplateResponse(request, name, {
+    response = templates.TemplateResponse(request, name, {
         **template_helpers(loaded), "banner": status.banner, "status": status, **context})
+    if request.cookies.get(USER_COOKIE, current_user().id) != current_user().id:
+        # Left by someone else, for example while an older release ran: app.js would take this page for theirs
+        response.set_cookie(USER_COOKIE, current_user().id, max_age=accounts.SESSION_DAYS * 86400, samesite="lax",
+                            secure=_https(request))
+    return response
 
 
 def ago(value) -> str:
@@ -1388,9 +1404,9 @@ def ai_action(action: str, provider: str = Form(""), key: str = Form(""), model:
             if problem := check_key(provider, key):
                 return _to("ai", error=problem)
             old = accounts.ai_key()
-            accounts.set_ai_key(provider, key)
-            if old is None or old.provider != provider:
+            if old is None or old.provider != provider:   # first, so a key never comes with the other service's models
                 edit_config(lambda data: _write_ai(data, provider, service.scoring, service.profile))
+            accounts.set_ai_key(provider, key)
         elif action == "models":
             own = accounts.ai_key()
             models = SERVICES[own.provider].models if own else {}
@@ -1901,7 +1917,10 @@ async def discovery_import(request: Request, loaded: LoadedConfig = Depends(get_
     category = form.get("category") or "world"
     try:
         if upload is not None and getattr(upload, "filename", ""):
-            data = await upload.read()
+            limit = -1 if is_owner() else MAX_BYTES
+            data = await upload.read(limit)
+            if len(data) == limit:
+                raise ValueError("the file is too large")
             origin = upload.filename
         elif url.startswith("https://"):
             # The link is someone else's: https and public hosts only (redirects included), size capped

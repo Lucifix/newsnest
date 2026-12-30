@@ -144,7 +144,7 @@ restore, everyone logs in again and adds their key again.
 - **Restore everything:** stop the container, unpack the `.zip`, and put its `config` and `data` folders in place of
   yours. Remove `newsnest.db-wal` and `newsnest.db-shm` files that were there before.
 - **Restore one user:** stop the container and put back only `config/users/<id>` and `data/users/<id>`. The user must
-  still be in **Settings → Users**. The folder's `<id>` is in the address of the buttons there.
+  still be in **Settings → Users**, which also shows the name of their folder.
 
 Your own copy of the data folder does hold the AI keys, in `accounts.db`.
 

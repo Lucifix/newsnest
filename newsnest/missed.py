@@ -7,7 +7,7 @@ import sqlite3
 from newsnest.ai import AIClient, AIError
 from newsnest.config import Config
 from newsnest.db import iso, utcnow
-from newsnest.fetchers.base import FetchContext, FetchFailed, html_to_text, http_get, make_client
+from newsnest.fetchers.base import FetchContext, FetchFailed, html_to_text, get_page, make_client
 from newsnest.levels import NO_LEVELS, Levels, load_levels
 from newsnest.scoring import ScoreInput, final_score, score_items
 from newsnest.textmatch import normalize_url
@@ -48,7 +48,7 @@ def handle_missed(conn: sqlite3.Connection, cfg: Config, url: str, ai: AIClient 
     else:
         with make_client(cfg) as client:
             try:
-                r = http_get(FetchContext(cfg, client), url)
+                r = get_page(FetchContext(cfg, client), url)
                 import trafilatura
                 meta = trafilatura.extract_metadata(r.text)
                 title = (meta.title if meta else None) or url

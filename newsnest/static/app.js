@@ -8,7 +8,14 @@ function someoneElse() {
   const now = document.cookie.match(/(?:^|;\s*)newsnest_user=([^;]*)/);
   return Boolean(now) && now[1] !== (document.body.dataset.user || "owner");
 }
-function startOver() { location.replace("/"); }
+function startOver() {
+  // Once is enough: the server puts the cookie right with the next page. Never reload over and over
+  try {
+    if (Date.now() - Number(sessionStorage.getItem("newsnest.startedOver")) < 10000) return;
+    sessionStorage.setItem("newsnest.startedOver", String(Date.now()));
+  } catch { return; /* storage blocked: this page still sends nothing */ }
+  location.replace("/");
+}
 {
   const send = window.fetch.bind(window);
   window.fetch = (...args) => {

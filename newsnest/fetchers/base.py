@@ -72,10 +72,17 @@ def http_get(ctx: FetchContext, url: str, **kwargs) -> httpx.Response:
         raise FetchFailed(FetchStatus.BLOCKED, f"HTTP {r.status_code} from {r.url.host}", r.status_code)
     if r.status_code >= 400:
         raise FetchFailed(FetchStatus.HTTP_ERROR, f"HTTP {r.status_code} from {r.url}", r.status_code)
-    if "html" in r.headers.get("content-type", "") and not is_owner() and r.text.count("<") > MAX_TAGS:
-        raise FetchFailed(FetchStatus.PARSE_ERROR, f"the page from {r.url.host} is too complicated to read", r.status_code)
     if "html" in r.headers.get("content-type", "") and is_challenge_page(r.text):
         raise FetchFailed(FetchStatus.BLOCKED, f"challenge/captcha page from {r.url.host}", r.status_code)
+    return r
+
+
+def get_page(ctx: FetchContext, url: str) -> httpx.Response:
+    """http_get for an article page, whatever type it says it is. Taking the text out of a page with very many tags
+    takes minutes, so for users other than the owner such a page is left out."""
+    r = http_get(ctx, url)
+    if not is_owner() and r.text.count("<") > MAX_TAGS:
+        raise FetchFailed(FetchStatus.PARSE_ERROR, f"the page from {r.url.host} is too complicated to read", r.status_code)
     return r
 
 

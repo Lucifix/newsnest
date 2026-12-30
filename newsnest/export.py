@@ -9,12 +9,15 @@ from __future__ import annotations
 import shutil
 import sqlite3
 import tempfile
+import threading
+import time
 import zipfile
 from pathlib import Path
 
 from newsnest import accounts
 from newsnest.bootstrap import env_folder
 
+_running = threading.Lock()
 PREFIX = ".export-"
 _SKIP = (".bak", ".tmp")
 
@@ -25,9 +28,19 @@ class ExportError(Exception):
 
 def everything() -> Path:
     """Writes the zip into a folder of its own next to the databases; the caller deletes that folder afterwards."""
+    if not _running.acquire(blocking=False):
+        raise ExportError("a backup is already being made; try again in a minute")
+    try:
+        return _everything()
+    finally:
+        _running.release()
+
+
+def _everything() -> Path:
     data, config = env_folder("DATA_DIR"), env_folder("CONFIG_DIR")
     for left in data.glob(PREFIX + "*"):   # an earlier download the app was stopped in
-        shutil.rmtree(left, ignore_errors=True)
+        if time.time() - left.stat().st_mtime > 3600:   # a newer one may still be on its way to someone
+            shutil.rmtree(left, ignore_errors=True)
     databases = [data / "newsnest.db", *sorted(data.glob("users/*/newsnest.db"))]
     size = sum(f.stat().st_size for f in databases if f.exists())
     if shutil.disk_usage(data).free < size * 2:   # the zip, and a copy of one database at a time

@@ -13,7 +13,7 @@ import pytest
 
 from newsnest import safeweb
 from newsnest.config import Source
-from newsnest.fetchers.base import FetchContext, FetchFailed, http_get, make_client
+from newsnest.fetchers.base import FetchContext, FetchFailed, get_page, make_client
 from newsnest.safeweb import SafeClient, is_public
 from newsnest.users import User, acting_as
 
@@ -40,7 +40,7 @@ class Site(BaseHTTPRequestHandler):
 
     def page(self, body, status=200, **headers):
         self.send_response(status)
-        self.send_header("content-type", "text/html")
+        headers.setdefault("content_type", "text/html")
         for k, v in headers.items():
             self.send_header(k.replace("_", "-"), v)
         self.end_headers()
@@ -75,7 +75,7 @@ class Site(BaseHTTPRequestHandler):
             time.sleep(0.1)
 
     def at_tags(self):
-        self.page(b"<p>a" * 60_000)
+        self.page(b"<p>a" * 60_000, content_type="text/plain")   # whatever it says it is
 
     def log_message(self, *args):
         pass
@@ -225,7 +225,9 @@ def _the_same(conn):
 def test_a_page_that_takes_minutes_to_read_is_left_out(net, cfg):
     with acting_as(ANA), make_client(cfg) as client:
         with pytest.raises(FetchFailed, match="too complicated"):
-            http_get(FetchContext(cfg, client), net.base + "/tags")
+            get_page(FetchContext(cfg, client), net.base + "/tags")
+    with make_client(cfg) as client:
+        assert get_page(FetchContext(cfg, client), net.base + "/tags")   # the owner's pages as before
 
 
 def test_no_other_web_client_in_the_app():

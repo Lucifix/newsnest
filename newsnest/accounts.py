@@ -1,6 +1,6 @@
 """Users other than the owner: names, passwords, logins and AI keys, in data/accounts.db.
 
-The file is made when the first user is added. The owner isn't in it, and nothing the owner does depends on it:
+The file is made when the first user is added and goes with the last one. The owner isn't in it, and nothing the owner does depends on it:
 their password stays NEWSNEST_PASSWORD, and when this file is broken they carry on while the others can't log in
 (AccountsUnavailable). It is never part of someone's own news database.
 
@@ -20,6 +20,7 @@ import shutil
 import sqlite3
 import threading
 import time
+import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
@@ -75,7 +76,7 @@ def path() -> Path:
 
 
 def in_use() -> bool:
-    """Whether anyone was ever added. Only looks for the file, so it is cheap and can't fail."""
+    """Whether NewsNest has more than one user. Only looks for the file, so it is cheap and can't fail."""
     return path().exists()
 
 
@@ -117,6 +118,7 @@ class Busy(Exception):
 
 
 def _scrypt(password: str, salt: bytes) -> bytes:
+    password = unicodedata.normalize("NFC", password)   # some devices send "š" as two characters
     if not _waiting.acquire(blocking=False):
         raise Busy
     try:
@@ -184,7 +186,7 @@ _tries = _Tries()
 
 
 def _name_key(name: str) -> str:
-    return " ".join(name.split()).casefold()
+    return unicodedata.normalize("NFC", " ".join(name.split()).casefold())
 
 
 def _token_hash(token: str) -> str:
@@ -194,7 +196,7 @@ def _token_hash(token: str) -> str:
 def log_in(name: str, password: str, address: str) -> tuple[User, str] | None:
     """The user and a new token for this device, or None for a wrong name or password. Raises Busy when it was
     tried too often, or too many people are logging in at once."""
-    who = (_name_key(name)[:NAME_MAX], address)
+    who = (_name_key(name[:200]), address)
     if not _tries.allowed(who):
         raise Busy
     with _open() as conn:
@@ -210,6 +212,7 @@ def new_session(user: User) -> str:
     """A token for one more device."""
     token = secrets.token_urlsafe(32)
     with _open() as conn:
+        conn.execute("DELETE FROM sessions WHERE created_at <= ?", (iso(utcnow() - timedelta(days=SESSION_DAYS)),))
         conn.execute("INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)",
                      (_token_hash(token), user.id, iso(utcnow())))
     return token
@@ -266,7 +269,28 @@ def find(user: User) -> Account | None:
     return next((a for a in everyone() if a.id == user.id), None)
 
 
+_changing = threading.Lock()   # adding and removing, so the file never goes while someone is being added
+
+
+def _drop_if_empty() -> None:
+    """Without anyone in it the file goes, and NewsNest is as it was before the first user."""
+    if in_use() and not everyone():
+        path().unlink()
+
+
 def add_user(name: str, password: str) -> User:
+    with _changing:
+        try:
+            return _add_user(name, password)
+        except BaseException:
+            try:
+                _drop_if_empty()
+            except (AccountsUnavailable, OSError):   # the first error is the one to show
+                pass
+            raise
+
+
+def _add_user(name: str, password: str) -> User:
     name = " ".join(name.split())
     if not name or len(name) > NAME_MAX or not name.isprintable():
         raise AccountError(f"a name needs 1 to {NAME_MAX} letters")
@@ -324,8 +348,10 @@ def remove_user(user: User) -> None:
         raise AccountError("no such user")
     with acting_as(user):
         folders = config_dir(), data_dir()
-    with _open() as conn:
-        conn.execute("DELETE FROM users WHERE id = ?", (user.id,))
+    with _changing:
+        with _open() as conn:
+            conn.execute("DELETE FROM users WHERE id = ?", (user.id,))
+        _drop_if_empty()
     for folder in folders:
         for _ in range(3):   # a running turn may write one more file meanwhile
             shutil.rmtree(folder, ignore_errors=True)

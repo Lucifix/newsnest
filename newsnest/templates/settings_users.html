@@ -7,7 +7,7 @@
 {% for a in people %}
 {% call group(a.name) %}
   <div class="srow"><span class="srow-main"><span class="srow-title">{{ 'Last here ' ~ ago(a.last_seen_at) if a.last_seen_at else 'Not logged in yet' }}</span>
-    <span class="srow-sub">Added {{ localtime(a.created_at, '%d.%m.%Y') }}</span></span><span class="srow-end"><span class="srow-value">{{ '%.0f MB'|format(a.size / 1e6) }}</span></span></div>
+    <span class="srow-sub">Added {{ localtime(a.created_at, '%d.%m.%Y') }} · folder users/{{ a.id }}</span></span><span class="srow-end"><span class="srow-value">{{ '%.0f MB'|format(a.size / 1e6) }}</span></span></div>
   {% call expand('Set a new password…', accent=false) %}
   <form method="post" action="/settings/users/{{ a.id }}/password" class="sform">
     <label>New password <input type="password" name="password" required minlength="{{ password_min }}" autocomplete="new-password"></label>
