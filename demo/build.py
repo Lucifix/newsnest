@@ -22,6 +22,8 @@ from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit
 import yaml
 from selectolax.lexbor import LexborHTMLParser
 
+from newsnest.users import OWNER, acting_as
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 DEFAULT_BASE = "/newsnest/demo/"
@@ -399,7 +401,8 @@ def build(out: Path, base: str = DEFAULT_BASE) -> int:
         raise BuildError("base must start and end with '/'")
     out = Path(out)
     password = secrets.token_urlsafe(24)
-    with tempfile.TemporaryDirectory(prefix="newsnest-demo-") as work, throwaway_env(Path(work), password):
+    with tempfile.TemporaryDirectory(prefix="newsnest-demo-") as work, throwaway_env(Path(work), password), \
+            acting_as(OWNER):
         from fastapi.testclient import TestClient
 
         from newsnest.config import load_config

@@ -32,6 +32,7 @@ from newsnest.db import parse_iso, session, transaction, utcnow
 from newsnest.fetchers.base import make_client
 from newsnest.models import FeedMeta
 from newsnest.textmatch import normalize_url
+from newsnest.users import PerUser, start_thread
 
 log = logging.getLogger(__name__)
 
@@ -124,11 +125,11 @@ def destination(topic: Topic, sections: list[SectionCfg]) -> str | None:
 
 # ---------- logos ----------
 
-_warm_lock = threading.Lock()
+_warm_locks = PerUser(threading.Lock)
 
 
 def warming() -> bool:
-    return _warm_lock.locked()
+    return _warm_locks.get().locked()
 
 
 def _due(rows: dict[str, sqlite3.Row], feed: CatalogFeed, now) -> bool:
@@ -155,7 +156,8 @@ def icons_due(conn: sqlite3.Connection, now=None) -> dict[str, list[CatalogFeed]
 def warm_icons(cfg: Config, client: httpx.Client | None = None) -> int:
     """Look up the logos the catalog page is missing, a few sites at a time; returns the sites looked at.
     One run at a time: opening the page again while it runs does nothing. Safe to call from a thread."""
-    if not _warm_lock.acquire(blocking=False):
+    lock = _warm_locks.get()
+    if not lock.acquire(blocking=False):
         return 0
     own = client is None
     client = client or make_client(cfg)
@@ -185,12 +187,12 @@ def warm_icons(cfg: Config, client: httpx.Client | None = None) -> int:
     finally:
         if own:
             client.close()
-        _warm_lock.release()
+        lock.release()
 
 
 def start_icon_thread(cfg: Config) -> None:
     if not warming():
-        threading.Thread(target=warm_icons, args=(cfg,), daemon=True, name="catalog-icons").start()
+        start_thread(warm_icons, cfg, name="catalog-icons")
 
 
 def found_icons(conn: sqlite3.Connection) -> dict[str, str]:

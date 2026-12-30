@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 import uvicorn
 
 from newsnest.bootstrap import ensure_dirs, env
+from newsnest.users import OWNER, acting_as
 
 # Attributes every LogRecord has; anything else came in via extra={...} and is logged as a field
 _STANDARD = set(vars(logging.LogRecord("", 0, "", 0, "", None, None))) | {"message", "asctime", "taskName"}
@@ -36,7 +37,8 @@ def setup_logging() -> None:
 
 def main() -> None:
     setup_logging()
-    ensure_dirs()
+    with acting_as(OWNER):   # only this: each request and job says who it is for
+        ensure_dirs()
     uvicorn.run("newsnest.web:app", host="0.0.0.0", port=int(env("PORT", "8080")),
                 workers=1, log_config=None, access_log=False)
 

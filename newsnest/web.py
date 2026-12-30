@@ -52,6 +52,7 @@ from newsnest.sections import Tab, dock_tabs, foreign_local, move_section, refil
 from newsnest.status import collect_status
 from newsnest.summaries import key_points, summarize_on_demand
 from newsnest.textmatch import normalize_url
+from newsnest.users import OWNER, acting_as, current_user, start_thread
 
 log = logging.getLogger(__name__)
 HERE = Path(__file__).parent
@@ -65,9 +66,9 @@ def _start_scheduler():
         log.info("scheduler disabled by NEWSNEST_SCHEDULER")
         return None
     from apscheduler.schedulers.background import BackgroundScheduler
-    from newsnest.runner import tick
+    from newsnest.runner import owner_tick
     scheduler = BackgroundScheduler(timezone="UTC")
-    scheduler.add_job(tick, "interval", seconds=60, next_run_time=datetime.now(ZoneInfo("UTC")) + timedelta(seconds=5),
+    scheduler.add_job(owner_tick, "interval", seconds=60, next_run_time=datetime.now(ZoneInfo("UTC")) + timedelta(seconds=5),
                       max_instances=1, coalesce=True, id="tick")
     scheduler.start()
     return scheduler
@@ -93,9 +94,10 @@ def _move_section(old: str, new: str) -> int:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    with session() as conn:
-        migrate(conn)
-    _refile()
+    with acting_as(OWNER):   # ends before the first request: each of those says who it is for
+        with session() as conn:
+            migrate(conn)
+        _refile()
     scheduler = _start_scheduler()
     yield
     if scheduler:
@@ -168,7 +170,10 @@ async def require_login(request: Request, call_next):
     # The path the router dispatches on. Not request.url.path: that is rebuilt from the Host header,
     # so "Host: x/login?" would make every URL look like /login and skip the password.
     path = request.scope["path"]
-    if path in PUBLIC_PATHS or path.startswith("/static/") or request_authorized(request):
+    if path == "/health" or request_authorized(request):   # the health check is about the owner's news
+        with acting_as(OWNER):
+            return await call_next(request)
+    if path in PUBLIC_PATHS or path.startswith("/static/"):   # nobody's files: these work without a user
         return await call_next(request)
     if not _password():
         return HTMLResponse("<h1>NewsNest is locked</h1><p>Set the NEWSNEST_PASSWORD environment variable "
@@ -777,21 +782,21 @@ def weights_reset(kind: str = Form(""), key: str = Form(""), conn=Depends(get_co
 def status_page(request: Request, conn=Depends(get_conn), loaded: LoadedConfig = Depends(get_loaded)):
     recent = conn.execute("SELECT * FROM fetch_runs WHERE status NOT IN ('ok', 'empty') ORDER BY id DESC LIMIT 20").fetchall()
     calls = conn.execute("SELECT * FROM ai_calls ORDER BY id DESC LIMIT 15").fetchall()
+    run = _manual_runs.get(current_user().id)
     return render(request, "status.html", conn, loaded, page="status", require_cfg=False, recent_errors=recent, ai_calls=calls,
-                  running=_manual_run.is_alive() if _manual_run else False, **settings_context("status", conn, loaded))
+                  running=run is not None and run.is_alive(), **settings_context("status", conn, loaded))
 
 
-_manual_run: threading.Thread | None = None
+_manual_runs: dict[str, threading.Thread] = {}   # by user id
 
 
 @app.post("/api/run")
 def run_now():
     """Fetch everything now (and score), in the background."""
-    global _manual_run
     from newsnest.runner import tick
-    if not (_manual_run and _manual_run.is_alive()):
-        _manual_run = threading.Thread(target=tick, kwargs={"force": True}, daemon=True)
-        _manual_run.start()
+    run = _manual_runs.get(current_user().id)
+    if run is None or not run.is_alive():
+        _manual_runs[current_user().id] = start_thread(tick, force=True)
     return RedirectResponse("/status", status_code=303)
 
 

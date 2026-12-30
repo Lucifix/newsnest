@@ -28,10 +28,11 @@ from newsnest.fetchers import build_registry
 from newsnest.fetchers.base import FetchContext, make_client, run_fetch
 from newsnest.notify import get_notifier
 from newsnest.pipeline import ingest, record_run
+from newsnest.users import OWNER, PerUser, acting_as
 from newsnest.watches import Prefilter
 
 log = logging.getLogger(__name__)
-_tick_lock = threading.Lock()
+_tick_locks = PerUser(threading.Lock)
 
 
 def is_due(source: Source, state: sqlite3.Row | None, cfg: Config, now: datetime) -> bool:
@@ -96,7 +97,8 @@ def _fetch_one(conn, source, registry, ctx, prefilter, cfg, summary) -> None:
 def fetch_now(source_id: str) -> dict:
     """"Check now" on a feed's page: fetch that one feed right away, as the work loop would. Its new stories are
     scored on the next tick. Answers {"new": n} or {"error": …}; never waits for a tick that is running."""
-    if not _tick_lock.acquire(blocking=False):
+    lock = _tick_locks.get()
+    if not lock.acquire(blocking=False):
         return {"error": "the app is fetching right now; try again in a minute"}
     try:
         loaded = load_config(config_dir())
@@ -121,12 +123,13 @@ def fetch_now(source_id: str) -> dict:
         log.exception("fetch now failed", extra={"source": source_id})
         return {"error": f"{type(e).__name__}: {e}"}
     finally:
-        _tick_lock.release()
+        lock.release()
 
 
 def tick(force: bool = False, ai: bool = True) -> dict:
     """One pass of the work loop. Never raises; errors land in the status panel."""
-    if not _tick_lock.acquire(blocking=False):
+    lock = _tick_locks.get()
+    if not lock.acquire(blocking=False):
         return {"skipped": "previous tick still running"}
     try:
         loaded = load_config(config_dir())
@@ -166,7 +169,13 @@ def tick(force: bool = False, ai: bool = True) -> dict:
             pass
         return {"error": str(e)}
     finally:
-        _tick_lock.release()
+        lock.release()
+
+
+def owner_tick() -> dict:
+    """The scheduler's job: its worker threads don't know who they work for."""
+    with acting_as(OWNER):
+        return tick()
 
 
 def main() -> None:
@@ -175,8 +184,9 @@ def main() -> None:
     ap.add_argument("--no-ai", action="store_true", help="skip scoring and summaries")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    ensure_dirs()
-    print(tick(force=args.force, ai=not args.no_ai))
+    with acting_as(OWNER):
+        ensure_dirs()
+        print(tick(force=args.force, ai=not args.no_ai))
 
 
 if __name__ == "__main__":

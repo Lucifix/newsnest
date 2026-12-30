@@ -1,5 +1,6 @@
 [tool.pytest.ini_options]
-markers = ["auth: runs with the real login check"]
+markers = ["auth: runs with the real login check",
+           "no_user: runs without a current user, as the app's own threads and requests start"]
 
 # Licensed under the GNU Affero General Public License v3.0 or later, see LICENSE
 

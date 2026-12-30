@@ -8,6 +8,8 @@ import shutil
 import sys
 from pathlib import Path
 
+from newsnest.users import OWNER, acting_as, current_user
+
 log = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -32,11 +34,18 @@ def env(name: str, default: str | None = None) -> str | None:
 
 
 def config_dir() -> Path:
-    return Path(env("CONFIG_DIR", str(REPO_ROOT / "config")))
+    """The current user's config folder (newsnest.users)."""
+    return _folder(Path(env("CONFIG_DIR", str(REPO_ROOT / "config"))))
 
 
 def data_dir() -> Path:
-    return Path(env("DATA_DIR", str(REPO_ROOT / "data")))
+    """The current user's data folder."""
+    return _folder(Path(env("DATA_DIR", str(REPO_ROOT / "data"))))
+
+
+def _folder(base: Path) -> Path:
+    user = current_user()
+    return base if user == OWNER else base / "users" / user.id
 
 
 def adopt_legacy_database(data: Path) -> bool:
@@ -67,4 +76,5 @@ def ensure_dirs() -> None:
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    ensure_dirs()
+    with acting_as(OWNER):
+        ensure_dirs()

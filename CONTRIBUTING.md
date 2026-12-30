@@ -64,6 +64,7 @@ the last two weeks).
 ```
 newsnest/
   web.py            FastAPI app: pages, settings, login, JSON endpoints
+  users.py          who the code is working for: their config folder and database
   runner.py         the 60-second loop: fetch due sources, then the AI steps
   fetchers/         RSS/Atom and GitHub-releases fetchers
   pipeline.py       store items, de-duplicate by URL, record source health

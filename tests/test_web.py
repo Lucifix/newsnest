@@ -1014,7 +1014,7 @@ def test_check_now_fetches_the_feed_once(client, env, monkeypatch):
     assert client.post("/settings/feed_check", data={"id": "nope"}, follow_redirects=False).headers["location"].startswith("/settings/feeds?error=")
     # while the work loop is fetching, Check now doesn't wait for it
     monkeypatch.setattr(runner, "fetch_now", real_fetch_now)
-    with runner._tick_lock:
+    with runner._tick_locks.get():
         assert "fetching right now" in runner.fetch_now("theverge")["error"]
 
 
