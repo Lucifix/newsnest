@@ -35,6 +35,6 @@
   <button class="button" type="submit">Add user</button>
 </form>
 {% endcall %}
-{% if people %}<p class="sgroup-foot spage-foot">On the login page they type their name. You leave the name empty and use your password as before.</p>{% endif %}
+<p class="sgroup-foot spage-foot">{% if people %}You log in with the name <strong>admin</strong> and your password as before.{% else %}Once you add someone, the login page asks for a name. Yours is <strong>admin</strong>, with your password as before.{% endif %}</p>
 {% endif %}
 {% endblock %}

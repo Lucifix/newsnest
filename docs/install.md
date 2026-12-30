@@ -99,8 +99,8 @@ One NewsNest can serve a household. In **Settings → Users** you, the owner, ad
 password. Everyone gets their own feeds, interests, ratings, saved stories and settings, and nobody sees anyone
 else's. As long as you add nobody, nothing changes.
 
-- **Logging in:** they type their name and password. You leave the name empty and use `NEWSNEST_PASSWORD`, as
-  before. NewsNest sends no email: if someone forgets their password, you set a new one in **Settings → Users**.
+- **Logging in:** they type their name and password. From then on you log in with the name `admin` and
+  `NEWSNEST_PASSWORD`; devices that are logged in stay logged in. NewsNest sends no email: if someone forgets their password, you set a new one in **Settings → Users**.
 - **AI:** each user can add their own Claude or OpenAI key in **Settings → AI key**, with their own daily limit.
   Yours is never used for them. Without a key they see the newest stories first.
 - **Your home network:** other users can only add addresses on the public internet, not your router or a server at

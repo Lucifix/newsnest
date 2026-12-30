@@ -264,8 +264,8 @@ button{{font:inherit;font-weight:700;padding:12px;border:0;border-radius:6px;bac
 # Only when NewsNest has more than one user. What the last person left on this device goes: their pages kept for
 # offline reading, and what app.js remembers. Their cookies go when someone logs in
 NAME_FIELD = """
-<input name="name" value="{value}" placeholder="Name (the owner leaves this empty)" autocomplete="username" autocapitalize="off"
- autocorrect="off" spellcheck="false" maxlength="80" autofocus>"""
+<input name="name" value="{value}" placeholder="Name" autocomplete="username" autocapitalize="off"
+ autocorrect="off" spellcheck="false" maxlength="80" autofocus required>"""
 FORGET_SCRIPT = """
 <script>try{localStorage.clear();sessionStorage.clear()}catch{}try{caches.delete("newsnest-pages")}catch{}</script>"""
 DEVICE_COOKIES = ("newsnest_filter", "newsnest_feed", "newsnest_swipe_later")
@@ -301,12 +301,17 @@ def login_page(next: str = "/"):
 async def login(request: Request):
     form = await request.form()
     password, target = _password(), _safe_next(str(form.get("next") or "/"))
-    if password and accounts.in_use() and (name := str(form.get("name") or "").strip()):   # no name: the owner
-        return await _log_in_other(request, name, str(form.get("password") or ""), target)
+    name = str(form.get("name") or "").strip()
+    if password and accounts.in_use():   # alone, the owner needs no name
+        if not name:
+            return _login_page(target, "Type your name. If you run this NewsNest, it is admin.", status=401)
+        if not accounts.is_owners_name(name):
+            return await _log_in_other(request, name, str(form.get("password") or ""), target)
     # Compared as bytes: compare_digest raises on non-ASCII str, so a password like "šifra" could never log in
     if not password or not hmac.compare_digest(str(form.get("password") or "").encode(), password.encode()):
         await asyncio.sleep(1.5)  # slows down guessing
-        return _login_page(target, "Wrong name or password." if accounts.in_use() else "Wrong password.", status=401)
+        return _login_page(target, "Wrong name or password." if accounts.in_use() else "Wrong password.",
+                           name if accounts.in_use() else "", 401)
     return _logged_in(request, target, _session_token(password), OWNER.id)
 
 

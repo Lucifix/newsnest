@@ -48,6 +48,7 @@ LAYOUTS: list[str] = [
 
 SESSION_DAYS = 365
 NAME_MAX = 40
+OWNER_NAME = "admin"   # what the owner types on the login page once there are other users
 PASSWORD_MIN, PASSWORD_MAX = 8, 200
 
 
@@ -189,6 +190,10 @@ def _name_key(name: str) -> str:
     return unicodedata.normalize("NFC", " ".join(name.split()).casefold())
 
 
+def is_owners_name(name: str) -> bool:
+    return _name_key(name[:200]) == OWNER_NAME
+
+
 def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -294,6 +299,8 @@ def _add_user(name: str, password: str) -> User:
     name = " ".join(name.split())
     if not name or len(name) > NAME_MAX or not name.isprintable():
         raise AccountError(f"a name needs 1 to {NAME_MAX} letters")
+    if is_owners_name(name):
+        raise AccountError(f"{OWNER_NAME} is your own name; choose another")
     _checked_password(password)
     if _name_key(name) in {_name_key(a.name) for a in everyone()}:
         raise AccountError(f"there already is a user called {name}")

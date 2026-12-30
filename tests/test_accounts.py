@@ -51,7 +51,7 @@ def visit(app):
         c = TestClient(app)
         c.__enter__()
         opened.append(c)
-        r = c.post("/login", data={"name": name, "password": password or PW.get(name, "owner-password")}, follow_redirects=False)
+        r = c.post("/login", data={"name": name or "admin", "password": password or PW.get(name, "owner-password")}, follow_redirects=False)
         assert r.status_code == 303, r.text
         return c
     yield browser
@@ -83,7 +83,7 @@ def test_logging_in_and_out(two, visit, app):
         page = c.get("/login").text
         assert 'name="name"' in page and "newsnest-pages" in page
         wrong = [c.post("/login", data={"name": n, "password": p}) for n, p in
-                 (("Ana", "no"), ("Nobody", "no"), ("Ana", "ben-password"), ("Ana", "owner-password"), ("Ben", ""), ("", "ana-password"))]
+                 (("Ana", "no"), ("Nobody", "no"), ("Ana", "ben-password"), ("Ana", "owner-password"), ("Ben", ""), ("admin", "ana-password"))]
         assert {r.status_code for r in wrong} == {401}
         assert all("Wrong name or password." in r.text for r in wrong)
         assert c.get("/", follow_redirects=False).status_code == 303
@@ -95,9 +95,27 @@ def test_logging_in_and_out(two, visit, app):
     assert owner.get("/").status_code == 200
 
 
+def test_the_owner_is_admin_once_there_are_others(app, visit):
+    with TestClient(app) as c:   # alone: the password is enough
+        assert c.post("/login", data={"password": "owner-password"}, follow_redirects=False).status_code == 303
+        accounts.add_user("Ana", "ana-password")
+        assert c.get("/").status_code == 200   # stays logged in
+        assert "strong>admin<" in c.get("/settings/users").text
+    with TestClient(app) as c:
+        for name in ("", "  "):
+            r = c.post("/login", data={"name": name, "password": "owner-password"})
+            assert r.status_code == 401 and "Type your name" in r.text
+        assert 'value="admin"' in c.post("/login", data={"name": "admin", "password": "no"}).text
+        assert c.post("/login", data={"name": " Admin ", "password": "owner-password"}, follow_redirects=False).status_code == 303
+        assert "sources" in c.get("/health").json()
+    for taken in ("admin", " ADMIN "):
+        with pytest.raises(accounts.AccountError, match="your own name"):
+            accounts.add_user(taken, "x" * 9)
+
+
 def test_login_clears_the_last_persons_cookies(two, app):
     with TestClient(app) as c:
-        c.post("/login", data={"password": "owner-password"})
+        c.post("/login", data={"name": "admin", "password": "owner-password"})
         c.get("/?f=tech")
         assert "newsnest_filter" in c.cookies
         c.post("/login", data={"name": "Ana", "password": "ana-password"}, follow_redirects=False)
@@ -165,7 +183,7 @@ def test_a_broken_accounts_file_stops_the_others_only(two, visit, env, app, monk
         for page in ("/", "/settings", "/settings/users", "/settings/app"):
             assert owner.get(page).status_code == 200, page
         with TestClient(app) as c:
-            assert c.post("/login", data={"password": "owner-password"}, follow_redirects=False).status_code == 303
+            assert c.post("/login", data={"name": "admin", "password": "owner-password"}, follow_redirects=False).status_code == 303
             assert c.post("/login", data={"name": "Ana", "password": "ana-password"}).status_code == 503
         assert "error" not in runner.owner_tick()
         runner.others_tick()   # says so in the log and goes on
