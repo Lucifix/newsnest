@@ -1,6 +1,7 @@
 # Several users on one NewsNest
 
-Status: steps 1 and 2 are built on the branch `feature/multi-user`, step 3 is next. From [issue #100](https://github.com/Lucifix/newsnest/issues/100). Rewritten on 30
+Status: all three steps are built on the branch `feature/multi-user` and not merged. Still open: trying it on a copy of
+the maintainer's real database, on a Raspberry Pi, and with real AI keys. From [issue #100](https://github.com/Lucifix/newsnest/issues/100). Rewritten on 30
 December 2026: the AI key is no longer shared, which removes most of the complicated parts.
 
 ## In short
@@ -197,6 +198,16 @@ user or owner.
 - The page says that the owner can open every user's files.
 - Update `docs/install.md` ("a single shared password"), `docs/configuration.md` and the README. Switch the page off in
   the demo.
+
+### What building step 3 changed
+
+- Logging out stays a link. What the last person left on a device is cleared by the login page.
+- A user's database is updated when they or their turn first need it, so there is no "updating" page.
+- Removing a user doesn't wait for a running turn: that turn ends with an error, and nothing of theirs stays.
+- A new key is checked with the service first (its list of models, which is free). A key it refuses isn't saved.
+- OpenAI models on the list: `gpt-6-luna` (scoring), `gpt-6.2-sol` (profile), `gpt-6.1-terra` and `gpt-6.3-astra`, with
+  the official prices of 30 December 2026. Prices and names need a look now and then.
+- Behind an outgoing proxy, users' feeds work only when NewsNest can look up names itself.
 
 ## Tests that must pass
 
