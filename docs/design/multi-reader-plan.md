@@ -1,6 +1,6 @@
 # Several users on one NewsNest
 
-Status: planned, nothing built. From [issue #100](https://github.com/Lucifix/newsnest/issues/100). Rewritten on 30
+Status: being built on the branch `feature/multi-user`, step 1 first. From [issue #100](https://github.com/Lucifix/newsnest/issues/100). Rewritten on 30
 December 2026: the AI key is no longer shared, which removes most of the complicated parts.
 
 ## In short
@@ -18,6 +18,10 @@ December 2026: the AI key is no longer shared, which removes most of the complic
 | 2 | Protect the home network, and keep slow users away from the owner's news | Nothing |
 | 3 | Users, login, own AI keys, backup | **Settings → Users** |
 
+**Everything is built on one separate branch, `feature/multi-user`.** `main`, and so `latest`, gets it in one merge, after
+the maintainer has tried the finished product on a copy of their real database. Fixes from `main` are merged into the
+branch along the way.
+
 **Not in the first version:** sign-in through a proxy, and a local AI server for users. Maybe later, if more people ask.
 The household in #100 needs the first one to switch without a second login. A tool to move their database isn't planned.
 
@@ -27,10 +31,10 @@ Everything below is for whoever builds it.
 
 ## Rules
 
-1. **An install without users must not notice.** Every merge to `main` publishes `latest`, so this holds for each pull
-   request, also half-way through a step.
+1. **An install without users must not notice.** The final merge to `main` publishes `latest` to everyone at once, so
+   this is checked after every step, not only at the end.
 2. **Users must not change, slow down or stop the owner's news**, or spend the owner's AI money.
-3. "Add a user" appears only in the last pull request, when everything else is in.
+3. "Add a user" comes last, when everything else is in.
 4. The owner's `config.yaml` gets no new keys and the owner's database no new layout. Going back a release keeps working.
 
 ## Files
@@ -52,7 +56,7 @@ The price is disk: about 90 to 130 MB per 50,000 articles, and up to four times 
 Because each user has a complete `config.yaml` and database, `ai`, `budget`, `scoring`, status and AI costs are simply
 their own. The existing code and pages work for them, and nothing is merged from the owner's file.
 
-## Step 1: `refactor/user-context`
+## Step 1: who the code works for
 
 One place says who the code is working for, and `config_dir()` and `data_dir()` (`bootstrap.py`) answer for that user.
 
@@ -69,7 +73,7 @@ One place says who the code is working for, and `config_dir()` and `data_dir()` 
 - These are one per app today and must be one per user: `_tick_lock`, `_manual_run`, `_check_lock`, `_warm_lock`.
 - When a feed check ends, look again for feeds still on `checking`. Today a second import during a check hangs (tested).
 
-## Step 2: `refactor/user-safety`
+## Step 2: safety
 
 **A safe web client for users.** Everything a user can start uses it:
 
@@ -112,9 +116,9 @@ One place says who the code is working for, and `config_dir()` and `data_dir()` 
 
 ## Step 3: users
 
-Several pull requests, each safe alone. The last one makes **Settings → Users** visible.
+In four parts. The last one makes **Settings → Users** visible.
 
-### 3a. `refactor/user-accounts`: accounts and login
+### 3a. accounts and login
 
 **`accounts.db`** has its own layout number and migrations. Its files are readable by the app's user only (0600).
 
@@ -149,7 +153,7 @@ user or owner.
   with the user's id, and each page carries the id it was made for. `app.js` compares them before it sends anything and
   when the page is shown again, and reloads if they differ. (`sendBeacon` can't send a header, so the page must check.)
 
-### 3b. `refactor/user-ai-keys`: own AI keys
+### 3b. own AI keys
 
 - **Settings → AI key** for users: choose Claude or OpenAI, then enter, replace or remove the key. The page shows only
   that a key is set. Other services can come later.
@@ -170,7 +174,7 @@ user or owner.
 - Without a key: newest first, no key points, no red banner, and a line that says where to add one. Texts that mention
   the container environment are for the owner only.
 
-### 3c. `refactor/user-backup`: updates and backup
+### 3c. updates and backup
 
 - The owner's database is updated at startup, as today. Each user's is updated at the start of their turn. Until then
   they see a short "updating" page. If it fails, only that user is locked out, with a message.
@@ -181,7 +185,7 @@ user or owner.
 - `docs/install.md` explains restoring everything and restoring one user. AI keys must be entered again.
 - The automatic copies of `accounts.db` in `backups/` do contain the keys. Say so.
 
-### 3d. `feature/users`: Settings → Users
+### 3d. Settings → Users
 
 - Add a user, set a new password, log them out everywhere, remove them. The list shows last seen and disk use.
 - Users can change their own password, after typing the current one, and log out everywhere. A new password also ends
@@ -205,7 +209,7 @@ user or owner.
 - **Failure:** a site that drips, a silent AI, a broken or locked user database, a broken `accounts.db`. The owner
   carries on each time.
 - **Going back:** the release before starts with the new files present. A cookie from it still works after the update.
-- **Before 3d ships:** all of this on a copy of the maintainer's real database, and a try on a Raspberry Pi with three
+- **Before the merge to `main`:** all of this on a copy of the maintainer's real database, and a try on a Raspberry Pi with three
   users.
 
 ## Dropped from the earlier version
