@@ -1313,18 +1313,35 @@ BUSY = "too many tries; wait half a minute"
 
 @app.get("/settings/users", response_class=HTMLResponse)
 def users_page(request: Request, conn=Depends(get_conn), loaded: LoadedConfig = Depends(get_loaded)):
+    """Who uses this NewsNest, and adding someone. What can be done for one of them is on their own page."""
     people, problem = [], None
     try:
-        people = [{**vars(a), "size": accounts.folder_size(a.user)} for a in accounts.everyone()]
+        people = accounts.everyone()
     except accounts.AccountsUnavailable as e:
         problem = f"{e}. The others can't log in until this is fixed on the server; your own news is not affected."
-    return _settings(request, "users", conn, loaded, people=people, accounts_error=problem,
-                     password_min=accounts.PASSWORD_MIN, require_cfg=False)
+    typed = request.query_params.get("name")   # a refused one comes back, so only the mistake has to be fixed
+    return _settings(request, "users", conn, loaded, people=people, accounts_error=problem, adding=typed is not None or not people,
+                     typed_name=typed or "", password_min=accounts.PASSWORD_MIN, require_cfg=False)
+
+
+@app.get("/settings/users/{user_id}", response_class=HTMLResponse)
+def user_page(user_id: str, request: Request, conn=Depends(get_conn), loaded: LoadedConfig = Depends(get_loaded)):
+    try:
+        account = next((a for a in accounts.everyone() if a.id == user_id), None)
+    except accounts.AccountsUnavailable:   # the list says what is wrong
+        account = None
+    if account is None:   # removed meanwhile
+        return RedirectResponse("/settings/users", status_code=303)
+    return render(request, "settings_user.html", conn, loaded, page="users", root=False, account=account,
+                  size=accounts.folder_size(account.user), password_min=accounts.PASSWORD_MIN, require_cfg=False,
+                  error=request.query_params.get("error"), saved=request.query_params.get("saved"),
+                  **settings_context("users", conn, loaded))
 
 
 @app.post("/settings/users/{rest:path}")
 def users_action(rest: str, name: str = Form(""), password: str = Form("")):
-    """add, or <id>/password, <id>/logout, <id>/remove."""
+    """add, or <id>/password, <id>/logout, <id>/remove. Each comes back to the page it was made on."""
+    back, more = "users", {"name": name[:80]}
     try:
         if rest == "add":
             user = accounts.add_user(name, password)
@@ -1332,11 +1349,12 @@ def users_action(rest: str, name: str = Form(""), password: str = Form("")):
                 from newsnest.runner import tick
                 with acting_as(user):
                     start_thread(tick)
-            return _to("users", saved="user_add")
+            return _to(back, saved="user_add")
         user_id, _, action = rest.partition("/")
         account = next((a for a in accounts.everyone() if a.id == user_id), None)
         if account is None or action not in ("password", "logout", "remove"):
             raise HTTPException(404)
+        back, more = "users/" + account.id, {}
         if action == "password":
             accounts.set_password(account.user, password)
         elif action == "logout":
@@ -1344,12 +1362,13 @@ def users_action(rest: str, name: str = Form(""), password: str = Form("")):
         elif " ".join(name.split()).casefold() != account.name.casefold():
             raise accounts.AccountError(f"the name you typed isn't {account.name}")
         else:
+            back = "users"   # their page goes with them
             accounts.remove_user(account.user)
-        return _to("users", saved="user_" + action)
+        return _to(back, saved="user_" + action)
     except accounts.Busy:
-        return _to("users", error=BUSY)
+        return _to(back, error=BUSY, **more)
     except (accounts.AccountError, accounts.AccountsUnavailable) as e:
-        return _to("users", error=str(e)[:300])
+        return _to(back, error=str(e)[:300], **more)
 
 
 def _not_the_owner() -> None:

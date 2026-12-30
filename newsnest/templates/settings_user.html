@@ -1,0 +1,36 @@
+{% extends "_settings_layout.html" %}
+{% from "_settings_ui.html" import group, expand, action_row %}
+{% block stitle %}{{ account.name }}{% endblock %}
+{% block back %}<a class="sback deep" href="/settings/users"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>Users</a>{% endblock %}
+{% macro fact(title, value) %}
+<div class="srow"><span class="srow-main"><span class="srow-title">{{ title }}</span></span><span class="srow-end"><span class="srow-value">{{ value }}</span></span></div>
+{% endmacro %}
+{% block page %}
+{% set base = '/settings/users/' ~ account.id %}
+{% call group(footnote='The folder is in both the config and the data folder of NewsNest. The space grows with every story, and with the copies made before an upgrade.') %}
+  {{ fact('Last here', ago(account.last_seen_at) if account.last_seen_at else 'not logged in yet') }}
+  {{ fact('Added', localtime(account.created_at, '%d.%m.%Y')) }}
+  {{ fact('Disk space', '%.0f MB'|format(size / 1e6) if size >= 1e6 else 'under 1 MB') }}
+  {{ fact('Folder', 'users/' ~ account.id) }}
+{% endcall %}
+{% call group('Login') %}
+  {% call expand('Set a new password…', accent=false) %}
+  <form method="post" action="{{ base }}/password" class="sform">
+    <label>New password <input type="password" name="password" required minlength="{{ password_min }}" autocomplete="new-password"></label>
+    <p class="muted small">Tell it to {{ account.name }} yourself. This logs them out everywhere.</p>
+    <button class="button" type="submit">Set password</button>
+  </form>
+  {% endcall %}
+  {{ action_row(base ~ '/logout', 'Log out everywhere', 'On all their devices', kind='') }}
+{% endcall %}
+{% call group() %}
+  {% call expand('Remove ' ~ account.name ~ '…', danger=true) %}
+  <form method="post" action="{{ base }}/remove" class="sform">
+    <p class="small">Deletes their feeds, interests, ratings and saved stories for good.
+      <a href="/settings/backup/everything" download>Download a backup of everyone first</a>.</p>
+    <label>Type their name to remove them <input name="name" required autocomplete="off"></label>
+    <button class="button danger" type="submit">Remove {{ account.name }}</button>
+  </form>
+  {% endcall %}
+{% endcall %}
+{% endblock %}

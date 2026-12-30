@@ -263,7 +263,7 @@ def test_old_logins_are_cleared_away(two):
 # ---------- who may do what ----------
 
 PUBLIC = {"/login", "/logout", "/manifest.webmanifest", "/sw.js", "/offline", "/health", "/static"}
-OWNERS = {"/settings/users", "/settings/users/{rest:path}", "/settings/backup/everything", "/docs", "/docs/oauth2-redirect",
+OWNERS = {"/settings/users", "/settings/users/{user_id}", "/settings/users/{rest:path}", "/settings/backup/everything", "/docs", "/docs/oauth2-redirect",
           "/redoc", "/openapi.json"}
 # These read and change only the files of whoever asks
 EVERYONES = {
@@ -291,7 +291,7 @@ def test_every_route_has_been_thought_about(app):
 def test_the_owners_pages_are_closed_to_others(two, visit, app):
     ana, owner = visit("Ana"), visit()
     ben = two["Ben"].id
-    for path in ("/settings/users", "/settings/backup/everything", "/docs", "/redoc", "/openapi.json"):
+    for path in ("/settings/users", f"/settings/users/{ben}", "/settings/backup/everything", "/docs", "/redoc", "/openapi.json"):
         assert ana.get(path).status_code == 403, path
         assert owner.get(path).status_code == 200, path
     for path in ("add", f"{ben}/password", f"{ben}/remove", f"{ben}/logout"):
@@ -321,10 +321,15 @@ def test_adding_changing_and_removing_users(app, visit, env):
 
     phone = visit("Ana Marija", "first-password")
     page = owner.get("/settings/users").text
-    assert "Ana Marija" in page and "Not logged in yet" in page
+    assert "Ana Marija" in page and "Not logged in yet" in page and f'href="/settings/users/{ana.id}"' in page
+    assert "Remove" not in page and page.index("Add a user") < page.index("Everyone · 2")   # those are on Ana's page
     phone.get("/")
     assert "Last here just now" in owner.get("/settings/users").text
     base = f"/settings/users/{ana.id}"
+    page = owner.get(base).text
+    assert all(t in page for t in ("just now", f"users/{ana.id}", "Set a new password", "Log out everywhere", "Remove Ana Marija"))
+    assert owner.post(base + "/password", data={"password": "short"}).url.path == base   # a mistake stays on the page
+    assert owner.post("/settings/users/add", data={"name": "Eve", "password": "short"}).text.count('value="Eve"') == 1
     owner.post(base + "/logout")
     assert phone.get("/", follow_redirects=False).status_code == 303
     phone = visit("Ana Marija", "first-password")
@@ -333,7 +338,8 @@ def test_adding_changing_and_removing_users(app, visit, env):
     phone = visit("Ana Marija", "second-password")
 
     assert "isn&#39;t Ana Marija" in owner.post(base + "/remove", data={"name": "Ana"}).text and accounts.everyone()
-    owner.post(base + "/remove", data={"name": "ana marija"})
+    assert owner.post(base + "/remove", data={"name": "ana marija"}).url.path == "/settings/users"
+    assert owner.get(base).url.path == "/settings/users"
     assert accounts.everyone() == [] and phone.get("/", follow_redirects=False).status_code == 303
     assert not list((env.config / "users").iterdir()) and not list((env.data / "users").iterdir())
     assert (env.config / "config.yaml").exists() and (env.data / "newsnest.db").exists()
