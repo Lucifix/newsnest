@@ -497,6 +497,26 @@ def test_prices_of_users_models_do_not_change_the_owners_budget(two, cfg):
         assert {service.scoring, service.profile} <= set(service.models)
 
 
+def test_openai_calls_of_users_ask_for_little_thinking_and_count_what_is_stored(two, cfg, conn):
+    from tests.conftest import fake_openai_client
+    sdk = fake_openai_client(lambda k: ("{}", "stop"))
+    create = sdk.chat.completions.create
+
+    def with_writes(**kwargs):
+        r = create(**kwargs)
+        r.usage.prompt_tokens_details.cache_write_tokens = 800   # of 3000, 2000 of them read from the cache
+        return r
+    sdk.chat.completions.create = with_writes
+    with acting_as(two["Ana"]):
+        accounts.set_ai_key("openai", "ANAS-OWN-KEY")
+        provider, _ = ai._own_key("main")
+        reply = ai.OpenAIBackend(sdk, provider).send(purpose="x", model="gpt-6-luna", system=[], messages=[], max_tokens=9,
+                                                     effort="low", schema=None)
+    assert reply.usage == ai.Usage(input=200, output=500, cache_read=2000, cache_write=800)
+    sent = sdk.chat.completions.calls[0]
+    assert sent["reasoning_effort"] == "low" and sent["max_completion_tokens"] == 9 and "max_tokens" not in sent
+
+
 # ---------- backup ----------
 
 def test_the_full_backup_restores_and_holds_no_keys(filled, visit, env, tmp_path, monkeypatch):

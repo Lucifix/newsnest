@@ -681,7 +681,7 @@
       </ol>
     </div>
     <p class="note reveal">Open <code>http://localhost:3095</code>, log in with your password, and tap <b>Set up my profile</b>.
-      The login is a single shared password, so put NewsNest behind an HTTPS reverse proxy before you expose it to the internet.</p>
+      Passwords are sent over plain HTTP, so put NewsNest behind an HTTPS reverse proxy before you expose it to the internet.</p>
     <p class="note reveal">This pulls the published image for amd64 and arm64, so a Raspberry Pi works too:
       <code>ghcr.io/lucifix/newsnest</code> or <code>lucifix/newsnest</code> on Docker Hub. For a Portainer stack, or to
       build from source, see <a href="https://github.com/Lucifix/newsnest/blob/main/docs/install.md">Installing NewsNest</a>.</p>

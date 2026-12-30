@@ -60,8 +60,12 @@ SERVICES = {
                          "claude-haiku-5-5", "claude-opus-5-5"),
     # Not in PRICES: there they would change how the budget counts for owners who use OpenAI without a price of their own
     "openai": Service("OpenAI", "https://api.openai.com/v1", "https://platform.openai.com/api-keys", {
+        # developers.openai.com/api/docs/pricing, standard speed, read on 30 December 2026
         "gpt-6-luna": (0.10, 0.50),
-    }, "gpt-6-luna", "gpt-6-luna"),
+        "gpt-6.1-terra": (1.00, 5.00),
+        "gpt-6.2-sol": (2.00, 10.00),
+        "gpt-6.3-astra": (8.00, 40.00),
+    }, "gpt-6-luna", "gpt-6.2-sol"),
 }
 # Others wait for each other, so a silent AI must not take long. The profile jobs think for longer
 USER_TIMEOUT = {"main": 60.0, "profile": 180.0}
@@ -194,7 +198,8 @@ def _own_key(tier: str) -> tuple[ProviderCfg, dict]:
                "timeout": USER_TIMEOUT[tier]}
     if own.provider == "openai":
         options.update(organization="", project="")
-    return ProviderCfg(provider=own.provider), options
+    # All OpenAI models on the list think at "medium" unless told otherwise, which costs more than scoring needs
+    return ProviderCfg(provider=own.provider, send_effort=own.provider == "openai"), options
 
 
 def _sdk_client(provider: str, options: dict):
@@ -321,9 +326,12 @@ class OpenAIBackend:
             stop = "max_tokens" if choice.finish_reason == "length" else "end"
         usage = None
         if (u := r.usage) is not None:
-            cached = getattr(getattr(u, "prompt_tokens_details", None), "cached_tokens", None) or 0
-            usage = Usage(input=max(0, (u.prompt_tokens or 0) - cached), output=u.completion_tokens or 0,
-                          cache_read=cached)
+            details = getattr(u, "prompt_tokens_details", None)
+            cached = getattr(details, "cached_tokens", None) or 0
+            # Newer models charge more for what they store. The owner's budget counts as it always has
+            written = 0 if is_owner() else getattr(details, "cache_write_tokens", None) or 0
+            usage = Usage(input=max(0, (u.prompt_tokens or 0) - cached - written), output=u.completion_tokens or 0,
+                          cache_read=cached, cache_write=written)
         return Reply(choice.message.content or "", stop, choice.finish_reason, usage, refusal,
                      getattr(r, "_request_id", None))
 
