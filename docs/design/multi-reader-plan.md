@@ -1,6 +1,6 @@
 # Several users on one NewsNest
 
-Status: being built on the branch `feature/multi-user`, step 1 first. From [issue #100](https://github.com/Lucifix/newsnest/issues/100). Rewritten on 30
+Status: steps 1 and 2 are built on the branch `feature/multi-user`, step 3 is next. From [issue #100](https://github.com/Lucifix/newsnest/issues/100). Rewritten on 30
 December 2026: the AI key is no longer shared, which removes most of the complicated parts.
 
 ## In short
@@ -89,21 +89,22 @@ One place says who the code is working for, and `config_dir()` and `data_dir()` 
 - **Public addresses only, checked on the address actually connected to**, for every redirect. Checking first and
   connecting later can be tricked (tested). Also refuse `64:ff9b::/96`, which can hide a home address and counts as
   public today (tested).
-- **Limits:** 10 MB after unpacking and 30 seconds in total. Today's timeout counts only silence, so a page sending one
-  byte per second is never stopped (tested).
+- **Limits:** 5 MB after unpacking and 30 seconds in total. Today's timeout counts only silence, so a page sending one
+  byte per second is never stopped (tested). A page with more than 50,000 tags isn't read: 3 MB of short paragraphs took
+  45 seconds (tested).
 - The connection check needs a private part of httpx 0.28 (`_pool._network_backend`), so a test must guard it. A client
   with its own transport ignores `HTTPS_PROXY` (tested). With a proxy set, use a normal client and check the name only.
 - A test fails when code running for a user makes any other client.
 - Not solved: home devices with a public IPv6 address. Say so in the docs.
-- The owner's feeds keep today's client, because some point at home servers on purpose. The feed finder and icons
-  already allow only public addresses, so they use the safe check for everyone.
+- The owner's feeds and icons keep today's client, because some feeds point at home servers on purpose. The feed finder
+  uses the safe one for everyone: it already allowed only public addresses.
 
 **Two jobs.** The owner's job and lock stay as today. A second job goes through the other users, one at a time.
 
-- Each turn has a time limit (5 minutes), checked between feeds, articles and AI calls. The next round starts with the
-  user after the last one served, so one slow user can't keep the others waiting.
-- For users, AI calls have a 60 second timeout and no automatic retries. After `AIUnavailable`, skip the rest of that
-  user's AI steps this turn. With today's settings a silent AI could hold a turn for about 15 minutes.
+- Each turn has a time limit (5 minutes), checked between feeds, articles and AI calls. Every round serves everyone.
+- After `AIUnavailable`, skip the rest of that user's AI steps this turn. With today's settings a silent AI could hold a
+  turn for about 15 minutes.
+- Still to do in 3b: a 60 second timeout and no automatic retries for users' AI calls. Until then users have no AI.
 - An error in one turn is logged and skipped. It never reaches the owner's banner or `/health`.
 - "The scheduler has not run" shows after 5 minutes. For users use 30, since they wait for each other.
 
