@@ -406,7 +406,9 @@ def filled(two):
     return people
 
 
-def test_no_page_shows_anyone_elses_news(filled, visit, env):
+def test_no_page_shows_anyone_elses_news(filled, visit, env, monkeypatch):
+    from newsnest import catalog
+    monkeypatch.setattr(catalog, "start_icon_thread", lambda cfg: None)   # it would outlive this test
     for name in filled:
         c = visit("" if name == "owner" else name)
         todo, seen, own = ["/", "/swipe", "/read", "/archive", "/missed", "/search?q=headline&all=1", "/settings", "/profile",
