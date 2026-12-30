@@ -19,6 +19,8 @@ from newsnest.profile import profile_exists
 from newsnest.profile_ai import proposal_due, weekly_proposal
 from newsnest.scoring import run_scoring
 from newsnest.summaries import run_summaries
+from newsnest.users import is_owner
+from newsnest import turn
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +46,8 @@ def run_ai_steps(conn: sqlite3.Connection, cfg: Config, notifier: Notifier, forc
         ("proposal", lambda: _maybe_proposal(conn, cfg, ai)),
     ]
     for name, step in steps:
+        if turn.over():
+            break
         try:
             out[name] = step()
         except BudgetExceeded as e:
@@ -53,6 +57,8 @@ def run_ai_steps(conn: sqlite3.Connection, cfg: Config, notifier: Notifier, forc
             log.warning("AI step failed", extra={"step": name, "error": str(e)})
             record_ai_failure(conn, f"{name}: {e}")
             out[name] = f"error: {e}"
+            if isinstance(e, AIUnavailable) and not is_owner():   # each step would wait for it again, and the others too
+                break
     _notify_top_stories(conn, cfg, notifier, out.get("scoring"))
     return {k: v for k, v in out.items() if k != "ids"}
 

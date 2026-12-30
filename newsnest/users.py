@@ -31,6 +31,7 @@ class User:
             raise ValueError(f"not a user id: {self.id!r}")
 
 
+MAX_FEEDS = 100   # for everyone but the owner, feeds on trial included
 OWNER = User("owner")   # whoever runs the server; their files are where they have always been
 
 _current: ContextVar[User] = ContextVar("newsnest_user")
@@ -41,6 +42,15 @@ def current_user() -> User:
         return _current.get()
     except LookupError:
         raise NoCurrentUser("no current user: wrap this code in users.acting_as(...)") from None
+
+
+def is_owner() -> bool:
+    return current_user() == OWNER
+
+
+def others() -> list[User]:
+    """Everyone but the owner, whose news the second job collects. Nobody yet."""
+    return []
 
 
 @contextmanager

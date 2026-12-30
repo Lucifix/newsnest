@@ -66,6 +66,8 @@ newsnest/
   web.py            FastAPI app: pages, settings, login, JSON endpoints
   users.py          who the code is working for: their config folder and database
   runner.py         the 60-second loop: fetch due sources, then the AI steps
+  turn.py           how long one user's turn of that loop may take
+  safeweb.py        the web client for users other than the owner: public addresses only, with limits
   fetchers/         RSS/Atom and GitHub-releases fetchers
   pipeline.py       store items, de-duplicate by URL, record source health
   grouping.py       group the same story across outlets

@@ -26,11 +26,12 @@ import httpx
 
 from newsnest.config import LEGACY_SECTIONS, NEWS, WORLD, Config, Source, slugify
 from newsnest.db import dumps, iso, parse_iso, session, utcnow
+from newsnest.fetchers.base import web_client
 from newsnest.levels import load_levels
 from newsnest.scoring import final_score
 from newsnest.sections import section_keys
 from newsnest.textmatch import fold, normalize_url
-from newsnest.users import PerUser, start_thread
+from newsnest.users import MAX_FEEDS, PerUser, is_owner, start_thread
 
 log = logging.getLogger(__name__)
 
@@ -152,7 +153,11 @@ def add_candidates(conn: sqlite3.Connection, cfg: Config, feeds: list[OpmlFeed],
     taken = {r["source_id"] for r in conn.execute("SELECT source_id FROM candidates")} | {f.id for f in cfg.feeds}
     keys = section_keys(cfg)
     added = 0
+    room = None if is_owner() else MAX_FEEDS - len(cfg.feeds) - len(cfg.github_releases.repos) - conn.execute(
+        "SELECT COUNT(*) FROM candidates WHERE status IN ('candidate', 'checking')").fetchone()[0]
     for f in feeds:
+        if room is not None and added >= room:
+            break
         if _key(f.url) in known:
             continue
         if f.category not in keys:   # a section the reader doesn't have (an OPML file's tech folder, say)
@@ -193,8 +198,8 @@ def check_pending(cfg: Config, client: httpx.Client | None = None) -> dict:
 
 def _check_queued(cfg: Config, client: httpx.Client | None, done: dict) -> None:
     own = client is None
-    client = client or httpx.Client(follow_redirects=True, timeout=cfg.http.timeout_seconds,
-                                    headers={"User-Agent": cfg.http.user_agent})
+    client = client or web_client(follow_redirects=True, timeout=cfg.http.timeout_seconds,
+                                  headers={"User-Agent": cfg.http.user_agent})
     try:
         with session() as conn:
             rows = conn.execute("SELECT * FROM candidates WHERE status = 'checking' ORDER BY id").fetchall()

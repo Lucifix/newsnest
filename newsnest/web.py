@@ -66,10 +66,12 @@ def _start_scheduler():
         log.info("scheduler disabled by NEWSNEST_SCHEDULER")
         return None
     from apscheduler.schedulers.background import BackgroundScheduler
-    from newsnest.runner import owner_tick
+    from newsnest.runner import others_tick, owner_tick
     scheduler = BackgroundScheduler(timezone="UTC")
     scheduler.add_job(owner_tick, "interval", seconds=60, next_run_time=datetime.now(ZoneInfo("UTC")) + timedelta(seconds=5),
                       max_instances=1, coalesce=True, id="tick")
+    scheduler.add_job(others_tick, "interval", seconds=60, next_run_time=datetime.now(ZoneInfo("UTC")) + timedelta(seconds=35),
+                      max_instances=1, coalesce=True, id="others")
     scheduler.start()
     return scheduler
 

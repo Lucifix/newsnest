@@ -106,7 +106,7 @@ def test_startup_requests_and_health_say_who_they_are_for(env, monkeypatch):
 
 
 @pytest.mark.no_user
-def test_the_schedulers_job_works_for_the_owner(env, monkeypatch):
+def test_the_schedulers_jobs_say_who_they_are_for(env, monkeypatch):
     import newsnest.runner as runner
     import newsnest.web as web
     jobs = []
@@ -115,8 +115,12 @@ def test_the_schedulers_job_works_for_the_owner(env, monkeypatch):
                         lambda self, fn, *a, **k: jobs.append(fn))
     monkeypatch.setattr("apscheduler.schedulers.background.BackgroundScheduler.start", lambda self: None)
     web._start_scheduler()
-    monkeypatch.setattr(runner, "tick", lambda: current_user())
-    assert [_bare(job) for job in jobs] == [OWNER]
+    turns = []
+    monkeypatch.setattr(runner, "tick", lambda: turns.append(current_user()))
+    monkeypatch.setattr(runner, "others", lambda: [ANA, User("ben2")])
+    for job in jobs:
+        _bare(job)
+    assert turns == [OWNER, ANA, User("ben2")]
 
 
 def test_a_feed_queued_during_a_check_is_checked_too(conn, cfg, monkeypatch):

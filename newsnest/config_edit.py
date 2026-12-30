@@ -19,6 +19,7 @@ from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from newsnest.bootstrap import config_dir
 from newsnest.config import (KNOWN_SECTIONS, LEGACY_SECTIONS, MAX_TABS, NEWS, RESERVED_KEYS, WORLD, Config, SectionCfg,
                              build_sources, drop_removed, slugify)
+from newsnest.users import MAX_FEEDS, is_owner
 
 
 class ConfigEditError(Exception):
@@ -43,7 +44,10 @@ def edit_config(change: Callable[[CommentedMap], None]) -> None:
     y = _yaml()
     path = config_path()
     data = y.load(path.read_text(encoding="utf-8"))
+    before = _feed_count(data)
     change(data)
+    if not is_owner() and before < _feed_count(data) > MAX_FEEDS:
+        raise ConfigEditError(f"you can have at most {MAX_FEEDS} feeds")
     plain = json.loads(json.dumps(data, default=str))
     # Validate the way load_config reads it: options from older versions are ignored, not errors. They
     # stay in the file untouched.
@@ -59,6 +63,10 @@ def edit_config(change: Callable[[CommentedMap], None]) -> None:
     tmp = path.with_suffix(".yaml.tmp")
     tmp.write_text(out.getvalue(), encoding="utf-8")
     os.replace(tmp, path)
+
+
+def _feed_count(data: CommentedMap) -> int:
+    return len(data.get("feeds") or []) + len((data.get("github_releases") or {}).get("repos") or [])
 
 
 def section_list(data: CommentedMap, *keys: str) -> list:

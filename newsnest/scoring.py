@@ -18,6 +18,7 @@ from newsnest.events import EVENT_RULES, active_events_text, normalize_label
 from newsnest.db import iso, parse_iso, utcnow
 from newsnest.interests import bullets, norm
 from newsnest.profile import profile_exists, read_profile, seed_examples, strip_comments
+from newsnest import turn
 
 log = logging.getLogger(__name__)
 
@@ -272,6 +273,8 @@ def run_scoring(conn: sqlite3.Connection, cfg: Config, ai: AIClient, max_batches
     scored = 0
     newly: list[int] = []
     for _ in range(max_batches):
+        if turn.over():
+            break
         rows = conn.execute(
             """SELECT id, title, snippet, publisher, source_id, category FROM items
                WHERE score_status = 'pending' ORDER BY fetched_at DESC, id DESC LIMIT ?""",

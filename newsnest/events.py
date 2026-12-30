@@ -17,6 +17,7 @@ from datetime import timedelta
 from newsnest.ai import AIClient, AIError, AIUnavailable, BudgetExceeded, Refused, Truncated, parse_json
 from newsnest.config import Config, slugify
 from newsnest.db import iso, utcnow
+from newsnest import turn
 
 log = logging.getLogger(__name__)
 
@@ -150,6 +151,8 @@ def run_labeling(conn: sqlite3.Connection, cfg: Config, ai: AIClient, max_batche
     since = iso(utcnow() - ACTIVE_WINDOW)
     labelled = 0
     for _ in range(max_batches):
+        if turn.over():
+            break
         rows = conn.execute(
             """SELECT id, title, snippet, publisher, source_id FROM items
                WHERE score_status = 'scored' AND event IS NULL AND event_tries < ? AND fetched_at >= ?

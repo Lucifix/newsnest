@@ -16,6 +16,8 @@ from selectolax.lexbor import LexborHTMLParser
 
 from newsnest.config import Config, Source
 from newsnest.models import FetchResult, FetchStatus
+from newsnest.safeweb import MAX_TAGS, SafeClient
+from newsnest.users import is_owner
 
 log = logging.getLogger(__name__)
 
@@ -47,8 +49,13 @@ class FetchFailed(Exception):
         self.http_status = http_status
 
 
+def web_client(**kwargs) -> httpx.Client:
+    """The owner's feeds may point at home servers on purpose; everyone else gets the public internet only."""
+    return httpx.Client(**kwargs) if is_owner() else SafeClient(**kwargs)
+
+
 def make_client(cfg: Config) -> httpx.Client:
-    return httpx.Client(
+    return web_client(
         follow_redirects=True,
         timeout=cfg.http.timeout_seconds,
         headers={"User-Agent": cfg.http.user_agent, "Accept-Language": "sl,en;q=0.8"},
@@ -65,6 +72,8 @@ def http_get(ctx: FetchContext, url: str, **kwargs) -> httpx.Response:
         raise FetchFailed(FetchStatus.BLOCKED, f"HTTP {r.status_code} from {r.url.host}", r.status_code)
     if r.status_code >= 400:
         raise FetchFailed(FetchStatus.HTTP_ERROR, f"HTTP {r.status_code} from {r.url}", r.status_code)
+    if "html" in r.headers.get("content-type", "") and not is_owner() and r.text.count("<") > MAX_TAGS:
+        raise FetchFailed(FetchStatus.PARSE_ERROR, f"the page from {r.url.host} is too complicated to read", r.status_code)
     if "html" in r.headers.get("content-type", "") and is_challenge_page(r.text):
         raise FetchFailed(FetchStatus.BLOCKED, f"challenge/captcha page from {r.url.host}", r.status_code)
     return r

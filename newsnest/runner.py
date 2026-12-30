@@ -27,12 +27,40 @@ from newsnest import icons
 from newsnest.fetchers import build_registry
 from newsnest.fetchers.base import FetchContext, make_client, run_fetch
 from newsnest.notify import get_notifier
-from newsnest.pipeline import ingest, record_run
-from newsnest.users import OWNER, PerUser, acting_as
+from newsnest.models import FetchStatus
+from newsnest.pipeline import ingest, poll_minutes, record_run
+from newsnest import turn
+from newsnest.users import MAX_FEEDS, OWNER, PerUser, acting_as, is_owner, others
 from newsnest.watches import Prefilter
 
 log = logging.getLogger(__name__)
 _tick_locks = PerUser(threading.Lock)
+_others_turn = threading.Lock()   # everyone but the owner takes turns, also when they press "Fetch everything now"
+FORCED_EVERY = timedelta(minutes=5)   # ...and that button leaves out feeds fetched less than this ago
+
+
+class _Sites:
+    """What all jobs know about each site, since they all come from the same address. Only the other users go by
+    it: the owner's feeds never wait for someone else's."""
+
+    def __init__(self):
+        self._last: dict[str, float] = {}
+        self._blocked: dict[str, float] = {}
+
+    def note(self, host: str, blocked: bool) -> None:
+        self._last[host] = time.monotonic()
+        if blocked:
+            self._blocked[host] = time.monotonic() + 3600
+
+    def last_hit(self, host: str) -> float:
+        return self._last.get(host, 0)
+
+    def blocked(self, host: str) -> bool:
+        """The site turned one of us away less than an hour ago."""
+        return self._blocked.get(host, 0) > time.monotonic()
+
+
+_sites = _Sites()
 
 
 def is_due(source: Source, state: sqlite3.Row | None, cfg: Config, now: datetime) -> bool:
@@ -41,7 +69,7 @@ def is_due(source: Source, state: sqlite3.Row | None, cfg: Config, now: datetime
     blocked = parse_iso(state["blocked_until"])
     if blocked and blocked > now:
         return False
-    minutes = source.params.get("interval") or cfg.poll_minutes(source.category)
+    minutes = source.params.get("interval") or poll_minutes(source, cfg)
     # 30 s slack so a 15 min schedule on a 60 s tick does not drift to 16 min
     return now - parse_iso(state["last_run"]) >= timedelta(minutes=minutes, seconds=-30)
 
@@ -51,8 +79,11 @@ def fetch_sources(conn: sqlite3.Connection, loaded: LoadedConfig, force: bool = 
     now = utcnow()
     states = {r["source_id"]: r for r in conn.execute("SELECT * FROM source_state")}
     all_sources = loaded.sources + discovery_sources(conn, cfg)
+    owner = is_owner()
+    if not owner:
+        all_sources = all_sources[:MAX_FEEDS]
     feeds = [s for s in all_sources if s.enabled
-             and (force or is_due(s, states.get(s.id), cfg, now))]
+             and (force and (owner or _forceable(states.get(s.id), now)) or is_due(s, states.get(s.id), cfg, now))]
     have_meta = icons.known_sources(conn)
     for s in feeds:  # conditional requests: unchanged feeds answer 304 with no body
         st = states.get(s.id)
@@ -68,7 +99,13 @@ def fetch_sources(conn: sqlite3.Connection, loaded: LoadedConfig, force: bool = 
         ctx = FetchContext(cfg, client)
         for source in sorted(feeds, key=lambda s: urlsplit(s.url).hostname or ""):
             host = urlsplit(source.url).hostname or ""
-            wait = last_hit.get(host, 0) + HOST_SPACING - time.monotonic()
+            if not owner and _sites.blocked(host):   # still due: it's asked once the hour is over
+                continue
+            if turn.over():
+                summary["stopped"] = "out of time"
+                break
+            before = last_hit.get(host, 0) if owner else _sites.last_hit(host)
+            wait = before + HOST_SPACING - time.monotonic()
             if wait > 0:  # several feeds on one host (NYT, Guardian, Reddit): don't hammer it
                 time.sleep(wait)
             summary["fetched"] += 1
@@ -79,8 +116,14 @@ def fetch_sources(conn: sqlite3.Connection, loaded: LoadedConfig, force: bool = 
     return summary
 
 
+def _forceable(state: sqlite3.Row | None, now: datetime) -> bool:
+    last = parse_iso(state["last_run"]) if state is not None else None
+    return last is None or now - last >= FORCED_EVERY
+
+
 def _fetch_one(conn, source, registry, ctx, prefilter, cfg, summary) -> None:
     result = run_fetch(registry[source.type], source, ctx)
+    _sites.note(urlsplit(source.url).hostname or "", result.status == FetchStatus.BLOCKED)
     new_ids: list[int] = []
     if result.items:
         new_ids = ingest(conn, source, result.items, prefilter, utcnow())
@@ -111,6 +154,11 @@ def fetch_now(source_id: str) -> dict:
             blocked = parse_iso(st["blocked_until"]) if st else None
             if blocked and blocked > utcnow():   # the site asked us to wait: asking again only makes it longer
                 return {"error": f"the site asked to wait until {blocked:%H:%M} UTC"}
+            if not is_owner():
+                if _sites.blocked(urlsplit(source.url).hostname or ""):
+                    return {"error": "the site asked us to wait; try again in an hour"}
+                if not _forceable(st, utcnow()):
+                    return {"error": "it was checked a moment ago; try again in a few minutes"}
             if st is not None and (source_id in icons.known_sources(conn) or not icons.wants_icon(source)):
                 source.params.update(etag=st["etag"], last_modified=st["last_modified"], prev_raw=st["raw_count"])
             summary = {"fetched": 1, "new": 0, "failed": []}
@@ -127,7 +175,14 @@ def fetch_now(source_id: str) -> dict:
 
 
 def tick(force: bool = False, ai: bool = True) -> dict:
-    """One pass of the work loop. Never raises; errors land in the status panel."""
+    """One pass of the work loop for the current user. Never raises; errors land in their status panel."""
+    if is_owner():
+        return _tick(force, ai)
+    with _others_turn, turn.limited():
+        return _tick(force, ai)
+
+
+def _tick(force: bool, ai: bool) -> dict:
     lock = _tick_locks.get()
     if not lock.acquire(blocking=False):
         return {"skipped": "previous tick still running"}
@@ -176,6 +231,16 @@ def owner_tick() -> dict:
     """The scheduler's job: its worker threads don't know who they work for."""
     with acting_as(OWNER):
         return tick()
+
+
+def others_tick() -> None:
+    """The second job: everyone but the owner, one after the other. The owner's news never waits for it."""
+    for user in others():
+        try:
+            with acting_as(user):
+                tick()
+        except Exception:   # one user's trouble is not the next one's
+            log.exception("a user's turn crashed", extra={"user": user.id})
 
 
 def main() -> None:

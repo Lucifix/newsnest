@@ -26,6 +26,7 @@ from newsnest.fetchers.base import FetchContext, FetchFailed, http_get, make_cli
 from newsnest.levels import load_levels
 from newsnest.profile import read_profile, strip_comments
 from newsnest.scoring import final_score
+from newsnest import turn
 
 log = logging.getLogger(__name__)
 
@@ -234,6 +235,8 @@ def run_summaries(conn: sqlite3.Connection, cfg: Config, ai: AIClient, limit: in
     with make_client(cfg) as client:
         ctx = FetchContext(cfg, client)
         for i, r in enumerate(rows):
+            if turn.over():
+                break
             if i:
                 time.sleep(1)  # polite to publishers
             try:

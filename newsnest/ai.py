@@ -25,6 +25,7 @@ import openai
 
 from newsnest.config import Config, ProviderCfg
 from newsnest.db import dumps, iso, set_meta, utcnow
+from newsnest.users import is_owner
 
 log = logging.getLogger(__name__)
 
@@ -276,6 +277,8 @@ class AIClient:
 
     def backend(self, tier: str = "main") -> AnthropicBackend | OpenAIBackend:
         if tier not in self._backends:
+            if self.client is None and not is_owner():   # the keys in the environment are the owner's money
+                raise AIUnavailable("there is no AI key for this user")
             p = self.cfg.ai.for_tier(tier)
             kind = _BACKENDS[p.provider]
             self._backends[tier] = kind(self.client, p) if self.client is not None else kind.connect(p)

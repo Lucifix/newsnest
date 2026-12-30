@@ -12,6 +12,7 @@ from newsnest.config import LoadedConfig
 from newsnest.db import get_meta, loads, parse_iso, utcnow
 from newsnest.digest import day_bounds
 from newsnest.pipeline import Health, source_health
+from newsnest.users import is_owner
 
 
 @dataclass
@@ -44,9 +45,10 @@ def collect_status(conn: sqlite3.Connection, loaded: LoadedConfig, now: datetime
     if config_errors:
         banner.append("config.yaml has errors: nothing is being fetched until they are fixed")
 
+    late = 5 if is_owner() else 30   # the others wait for each other
     last_tick = parse_iso(get_meta(conn, "last_tick"))
-    if last_tick is None or now - last_tick > timedelta(minutes=5):
-        banner.append("The scheduler has not run for over 5 minutes" if last_tick else "The scheduler has not run yet")
+    if last_tick is None or now - last_tick > timedelta(minutes=late):
+        banner.append(f"The scheduler has not run for over {late} minutes" if last_tick else "The scheduler has not run yet")
     tick_error = get_meta(conn, "tick_error")  # cleared by the next successful tick
     if tick_error:
         banner.append(f"Last run crashed: {tick_error}")
