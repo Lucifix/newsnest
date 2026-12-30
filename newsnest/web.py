@@ -183,12 +183,15 @@ def owner_only(path: str) -> bool:
     return any(path == p or path.startswith(p + "/") for p in OWNER_PATHS)
 
 
-def _refusal(request: Request, status: int, title: str, text: str) -> Response:
-    if request.method != "GET" or "application/json" in request.headers.get("accept", "") \
-            or request.scope["path"].startswith(("/api/", "/feed/")):
-        return JSONResponse({"error": text}, status_code=status)
-    return HTMLResponse(f"<!doctype html><meta name=viewport content='width=device-width'><title>NewsNest</title>"
-                        f"<h1>{title}</h1><p>{html_escape(text)}</p><p><a href='/logout'>Log out</a></p>", status_code=status)
+def _wants_page(request: Request) -> bool:
+    return request.method in ("GET", "HEAD") and "application/json" not in request.headers.get("accept", "") \
+        and not request.scope["path"].startswith(("/api/", "/feed/"))
+
+
+def _trouble(request: Request, title: str, text: str) -> Response:
+    if not _wants_page(request):
+        return JSONResponse({"error": text}, status_code=503)
+    return HTMLResponse(MESSAGE_PAGE.format(title=html_escape(title), text=html_escape(text)), status_code=503)
 
 
 # The app answers about 40 requests at once. Without a limit, one user with many slow ones open (key points, Missed
@@ -209,18 +212,20 @@ async def _other_user(request: Request, call_next) -> Response | None:
         if user is None:
             return None
         if owner_only(request.scope["path"]):
-            return _refusal(request, 403, "Only for the owner", "This page is only for whoever runs this NewsNest.")
+            # Nothing for them here, and nothing to say about it. Mostly they came by accident: a page the owner had open
+            return RedirectResponse("/", status_code=303) if _wants_page(request) else \
+                JSONResponse({"detail": "Not Found"}, status_code=404)
         async with _slots[user.id], _others_slots:
             with acting_as(user):
                 await asyncio.to_thread(accounts.prepare)
                 return await call_next(request)
     except accounts.AccountsUnavailable as e:
         log.error("%s", e)
-        return _refusal(request, 503, "Logins can't be read", "Only the owner can log in right now. Ask them to look at "
-                                                              "the log of NewsNest.")
+        return _trouble(request, "Logins can't be read",
+                        "Only the owner can log in right now. Ask them to look at the log of NewsNest.")
     except accounts.NotReady:
-        return _refusal(request, 503, "Your news can't be opened", "Something is wrong with your database. Ask the owner "
-                                                                   "to look at the log of NewsNest.")
+        return _trouble(request, "Your news can't be opened",
+                        "Something is wrong with your database. Ask the owner to look at the log of NewsNest.")
 
 
 @app.middleware("http")
@@ -244,19 +249,27 @@ async def require_login(request: Request, call_next):
     return RedirectResponse(f"/login?next={quote(path)}", status_code=303)
 
 
+LOGO = """<svg viewBox="0 0 32 32" width="40" height="40" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#0a0a0c"/><g fill="none" stroke="#f4f4f6" stroke-width="3.6" stroke-linecap="round" transform="translate(16 16) scale(.8) translate(-16 -16)"><path d="M8.8 13.6A9.6 9.6 0 0 1 18.4 23.2"/><path d="M8.8 6.4A16.8 16.8 0 0 1 25.6 23.2"/></g><circle cx="10.24" cy="21.76" r="3.4" fill="#c6ff3d"/></svg>"""
+PAGE_STYLE = """<style>body{{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;font:16px/1.5 system-ui,sans-serif;
+background:#fff;color:#0a0a0c}}@media(prefers-color-scheme:dark){{body{{background:#0a0a0c;color:#f4f4f6}}
+input{{background:#141418;color:#f4f4f6;border-color:#26262d}}}}form,main{{width:100%;max-width:320px;display:grid;gap:12px}}
+h1{{display:flex;align-items:center;gap:12px;font-size:1.8rem;letter-spacing:-.02em;margin:0}}input{{font:inherit;padding:12px;border:1px solid #e3e3df;border-radius:8px}}
+button{{font:inherit;font-weight:700;padding:12px;border:0;border-radius:6px;background:#ff3da6;color:#0a0a0c}}
+.err{{color:#b3261e;margin:0}}a.button{{font-weight:700;padding:12px;border-radius:6px;background:#ff3da6;color:#0a0a0c;text-align:center;text-decoration:none}}
+main p{{margin:0}}main a:not(.button){{color:inherit;text-align:center}}</style>"""
 LOGIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">
 <title>Log in · NewsNest</title>{head}<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
-<style>body{{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;font:16px/1.5 system-ui,sans-serif;
-background:#fff;color:#0a0a0c}}@media(prefers-color-scheme:dark){{body{{background:#0a0a0c;color:#f4f4f6}}
-input{{background:#141418;color:#f4f4f6;border-color:#26262d}}}}form{{width:100%;max-width:320px;display:grid;gap:12px}}
-h1{{display:flex;align-items:center;gap:12px;font-size:1.8rem;letter-spacing:-.02em;margin:0}}input{{font:inherit;padding:12px;border:1px solid #e3e3df;border-radius:8px}}
-button{{font:inherit;font-weight:700;padding:12px;border:0;border-radius:6px;background:#ff3da6;color:#0a0a0c}}
-.err{{color:#b3261e;margin:0}}</style></head><body>
-<form method="post" action="/login"><h1><svg viewBox="0 0 32 32" width="40" height="40" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#0a0a0c"/><g fill="none" stroke="#f4f4f6" stroke-width="3.6" stroke-linecap="round" transform="translate(16 16) scale(.8) translate(-16 -16)"><path d="M8.8 13.6A9.6 9.6 0 0 1 18.4 23.2"/><path d="M8.8 6.4A16.8 16.8 0 0 1 25.6 23.2"/></g><circle cx="10.24" cy="21.76" r="3.4" fill="#c6ff3d"/></svg>NewsNest</h1>{error}
+""" + PAGE_STYLE + """</head><body>
+<form method="post" action="/login"><h1>""" + LOGO + """NewsNest</h1>{error}
 <input type="hidden" name="next" value="{next}">{name}
 <input type="password" name="password" placeholder="Password" autocomplete="current-password" {focus}required>
 <button type="submit">Log in</button></form></body></html>"""
+
+MESSAGE_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">
+<title>NewsNest</title>""" + PAGE_STYLE + """</head><body><main><h1>""" + LOGO + """NewsNest</h1>
+<p><strong>{title}</strong></p><p>{text}</p><a class="button" href="/">Try again</a><a href="/logout">Log out</a></main></body></html>"""
 
 
 # Only when NewsNest has more than one user. What the last person left on this device goes: their pages kept for
@@ -329,6 +342,8 @@ async def _log_in_other(request: Request, name: str, password: str, target: str)
 
 
 def _logged_in(request: Request, target: str, token: str, user_id: str) -> Response:
+    if accounts.in_use() and request.cookies.get(USER_COOKIE) != user_id:
+        target = "/"   # someone else was here before: their page isn't where this one wants to go on
     response = RedirectResponse(target, status_code=303)
     response.set_cookie(SESSION_COOKIE, token, max_age=accounts.SESSION_DAYS * 86400, httponly=True,
                         samesite="lax", secure=_https(request))

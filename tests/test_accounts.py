@@ -120,6 +120,18 @@ def test_login_clears_the_last_persons_cookies(two, app):
         assert "newsnest_filter" not in c.cookies and "newsnest_feed" not in c.cookies
 
 
+def test_the_next_person_starts_on_their_first_page(two, app):
+    with TestClient(app) as c:
+        def log_in(name, password):
+            return c.post("/login", data={"name": name, "password": password, "next": "/settings/feeds"},
+                          follow_redirects=False).headers["location"]
+        assert log_in("admin", "owner-password") == "/"   # nobody known on this device yet
+        c.get("/logout")
+        assert log_in("admin", "owner-password") == "/settings/feeds"   # the same person goes on
+        c.get("/logout")
+        assert log_in("Ana", "ana-password") == "/"
+
+
 def test_too_many_tries_pause_that_name_there_and_nobody_else(two, monkeypatch):
     for _ in range(accounts.TRIES):
         assert accounts.log_in("Ana", "no", "1.1.1.1") is None
@@ -196,7 +208,8 @@ def test_a_broken_database_locks_out_its_user_only(two, visit, monkeypatch):
             left.unlink()
     accounts._prepared.clear()   # as after a restart
     ana, ben, owner = visit("Ana"), visit("Ben"), visit()
-    assert ana.get("/").status_code == 503 and "can't be opened" in ana.get("/").text
+    assert ana.get("/").status_code == 503 and "be opened" in ana.get("/").text
+    assert "<style>" in ana.get("/").text and "{" + "{" not in ana.get("/").text and "/logout" in ana.get("/").text
     assert ben.get("/").status_code == 200 and owner.get("/").status_code == 200
 
 
@@ -290,10 +303,12 @@ def test_the_owners_pages_are_closed_to_others(two, visit, app):
     ana, owner = visit("Ana"), visit()
     ben = two["Ben"].id
     for path in ("/settings/users", f"/settings/users/{ben}", "/docs", "/redoc", "/openapi.json"):
-        assert ana.get(path).status_code == 403, path
+        away = ana.get(path, follow_redirects=False)   # not a word about what is there
+        assert away.status_code == 303 and away.headers["location"] == "/", path
+        assert ana.get(path, headers={"accept": "application/json"}).status_code == 404, path
         assert owner.get(path).status_code == 200, path
     for path in ("add", f"{ben}/password", f"{ben}/remove", f"{ben}/logout"):
-        assert ana.post(f"/settings/users/{path}", data={"name": "Ben", "password": "x" * 9}).status_code == 403
+        assert ana.post(f"/settings/users/{path}", data={"name": "Ben", "password": "x" * 9}).status_code == 404
     assert "/settings/users" not in ana.get("/settings").text and "/settings/users" in owner.get("/settings").text
     assert "/settings/ai" in ana.get("/settings").text and "/settings/ai" not in owner.get("/settings").text
     for path in ("/settings/ai/key", "/settings/account/password", "/settings/account/logout"):
