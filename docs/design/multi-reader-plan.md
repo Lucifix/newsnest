@@ -18,8 +18,8 @@ December 2026: the AI key is no longer shared, which removes most of the complic
 | 2 | Protect the home network, and keep slow users away from the owner's news | Nothing |
 | 3 | Users, login, own AI keys, backup | **Settings → Users** |
 
-**Not in the first version:** the household in #100 signs in through a proxy and keeps all users in one database, so it
-can't switch yet. Tell them now, and look at both later.
+**Not in the first version:** sign-in through a proxy, and a local AI server for users. Maybe later, if more people ask.
+The household in #100 needs the first one to switch without a second login. A tool to move their database isn't planned.
 
 Everything below is for whoever builds it.
 
@@ -218,6 +218,7 @@ user or owner.
 ## Not in this plan
 
 - More than one admin, public sign-up, email
-- Sign-in through a proxy, and moving the household's database over. Their database layout is
-  numbered 22. Before NewsNest's own gets to 20, it must learn to refuse such a database
+- Sign-in through a proxy, and a local AI server for users. No promise: only if more people ask for them
+- A tool for moving the household's own database over. Their layout is numbered 22. Before NewsNest's own gets to 20, it
+  must learn to refuse such a database, or it would open it without a word
 - Translating the interface
