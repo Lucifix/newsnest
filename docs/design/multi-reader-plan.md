@@ -134,7 +134,8 @@ can't log in and the owner carries on.
 
 **Users:**
 
-- The login page asks for a name only when there are users. An empty name means the owner.
+- The login page asks for a name only when there are users. The owner's is `admin`, which
+  nobody else can have; an empty name is refused.
 - Passwords: at least 8 characters, scrypt (2^15, r=8, p=3), one at a time. Python needs `maxmem` raised (tested).
 - Sessions: a random token per device, valid for a year. Only its hash is stored. The token uses today's cookie name, so
   a device is logged in as one person only.
