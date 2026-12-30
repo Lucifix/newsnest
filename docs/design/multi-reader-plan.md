@@ -7,8 +7,8 @@ December 2026: the AI key is no longer shared, which removes most of the complic
 
 - The owner adds a user with a name and a password, and is the only admin.
 - Each user has their own feeds, interests, ratings, saved stories and settings.
-- Each user enters their own AI key. Without one they see the newest stories first. **The owner's key is never used for
-  anyone else.**
+- Each user enters their own AI key, for Claude or OpenAI. Without one they see the newest stories first. **The owner's
+  key is never used for anyone else.**
 - Nobody can see or change another user's news. The owner runs the server, so they can open every file on it.
 - An install that never adds a user doesn't change: same news, cost, login and files.
 
@@ -18,11 +18,8 @@ December 2026: the AI key is no longer shared, which removes most of the complic
 | 2 | Protect the home network, and keep slow users away from the owner's news | Nothing |
 | 3 | Users, login, own AI keys, backup | **Settings → Users** |
 
-**Still to decide**
-
-1. Which AI services can users choose at first? Suggested: only Claude, others later.
-2. The household in #100 signs in through a proxy and keeps all users in one database, so it can't switch to the first
-   version. Suggested: tell them now, and look at both later.
+**Not in the first version:** the household in #100 signs in through a proxy and keeps all users in one database, so it
+can't switch yet. Tell them now, and look at both later.
 
 Everything below is for whoever builds it.
 
@@ -154,11 +151,18 @@ user or owner.
 
 ### 3b. `refactor/user-ai-keys`: own AI keys
 
-- **Settings → AI key** for users: enter, replace or remove it. The page shows only that a key is set.
-- Suggested for the first version: Claude only, with today's default models. Users never set an address: it could point
-  into the home network.
-- `AIClient` gets the user's key directly. Pass key **and** address every time: left out, the AI libraries quietly use
-  the owner's from the environment (tested).
+- **Settings → AI key** for users: choose Claude or OpenAI, then enter, replace or remove the key. The page shows only
+  that a key is set. Other services can come later.
+- Models are picked from a short list per service, one for scoring and one for the profile, with a good default. The
+  choice goes into the user's own `config.yaml` (`ai.provider`, `scoring.model`, `scoring.profile_model`).
+- Changing the service also changes both models and needs a key for that service. A key is never sent to the other one.
+- Every OpenAI model on the list needs a price, looked up when this is built. Without one it counts at Claude Opus rates
+  and the daily budget runs out early. Use these prices **for users only**: in the shared `PRICES` table they would
+  change how the budget counts for owners who use OpenAI today.
+- Users never set an address: it could point into the home network.
+- `AIClient` gets the user's key directly. Pass key, address **and** organisation every time: left out, the AI libraries
+  quietly use the owner's from the environment (tested). Give the address to the library only, and leave `ai.base_url`
+  empty: `ai.py` treats a filled one as a local server and sends `max_tokens`, which some OpenAI models refuse.
 - **No key means no call.** A user's code must never read `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `api_key_env`. A test
   sets the owner's key, runs everything as a user without one, and fails if any call is made.
 - `budget.daily_usd` in the user's own config limits their own spending, with today's check. That check can be passed:
@@ -195,7 +199,7 @@ user or owner.
 - **With users:** the owner's database, prompts and `/health` are still the same.
 - **No leaks:** give each user different marked text, open every page as each, and fail if someone else's appears. Do
   every action as one user, all 20 Settings actions included, and check that the others' files didn't change.
-- **Money:** a user without a key never causes an AI call.
+- **Money:** a user without a key never causes an AI call. With a key, for Claude and for OpenAI, only that key is used.
 - **Home network:** each row of the table in step 2 refuses a private address, a redirect to one, and a name that
   changes its address in between.
 - **Failure:** a site that drips, a silent AI, a broken or locked user database, a broken `accounts.db`. The owner
@@ -214,6 +218,6 @@ user or owner.
 ## Not in this plan
 
 - More than one admin, public sign-up, email
-- Sign-in through a proxy, and moving the household's database over (see "Still to decide"). Their database layout is
+- Sign-in through a proxy, and moving the household's database over. Their database layout is
   numbered 22. Before NewsNest's own gets to 20, it must learn to refuse such a database
 - Translating the interface
