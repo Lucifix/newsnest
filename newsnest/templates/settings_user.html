@@ -26,8 +26,8 @@
 {% call group() %}
   {% call expand('Remove ' ~ account.name ~ '…', danger=true) %}
   <form method="post" action="{{ base }}/remove" class="sform">
-    <p class="small">Deletes their feeds, interests, ratings and saved stories for good.
-      <a href="/settings/backup/everything" download>Download a backup of everyone first</a>.</p>
+    <p class="small">Deletes their feeds, interests, ratings and saved stories for good. If they want to
+      keep their news, they can download it first, in their own Settings → App &amp; backup.</p>
     <label>Type their name to remove them <input name="name" required autocomplete="off"></label>
     <button class="button danger" type="submit">Remove {{ account.name }}</button>
   </form>

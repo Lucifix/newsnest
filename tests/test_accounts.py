@@ -1,6 +1,5 @@
 """Users other than the owner: logging in, their own files, their own AI key, and what only the owner may do."""
 import hashlib
-import io
 import json
 import re
 import shutil
@@ -8,13 +7,12 @@ import sqlite3
 import stat
 import threading
 import time
-import zipfile
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
-from newsnest import accounts, ai, export, users
+from newsnest import accounts, ai, users
 from newsnest.bootstrap import config_dir, data_dir
 from newsnest.config import load_config
 from newsnest.db import MIGRATIONS, get_meta, iso, session, set_meta, utcnow
@@ -68,7 +66,7 @@ def test_without_users_nothing_shows(app, env):
         # a name nobody asked for (a password manager filling one in) doesn't get in the way
         r = c.post("/login", data={"password": "owner-password", "name": "me"}, follow_redirects=False)
         assert r.status_code == 303 and "newsnest_user" not in r.headers["set-cookie"]
-        assert "data-user" not in c.get("/").text and "Download everything" not in c.get("/settings/app").text
+        assert "data-user" not in c.get("/").text
     assert not (env.data / "accounts.db").exists()
 
 
@@ -263,7 +261,7 @@ def test_old_logins_are_cleared_away(two):
 # ---------- who may do what ----------
 
 PUBLIC = {"/login", "/logout", "/manifest.webmanifest", "/sw.js", "/offline", "/health", "/static"}
-OWNERS = {"/settings/users", "/settings/users/{user_id}", "/settings/users/{rest:path}", "/settings/backup/everything", "/docs", "/docs/oauth2-redirect",
+OWNERS = {"/settings/users", "/settings/users/{user_id}", "/settings/users/{rest:path}", "/docs", "/docs/oauth2-redirect",
           "/redoc", "/openapi.json"}
 # These read and change only the files of whoever asks
 EVERYONES = {
@@ -291,7 +289,7 @@ def test_every_route_has_been_thought_about(app):
 def test_the_owners_pages_are_closed_to_others(two, visit, app):
     ana, owner = visit("Ana"), visit()
     ben = two["Ben"].id
-    for path in ("/settings/users", f"/settings/users/{ben}", "/settings/backup/everything", "/docs", "/redoc", "/openapi.json"):
+    for path in ("/settings/users", f"/settings/users/{ben}", "/docs", "/redoc", "/openapi.json"):
         assert ana.get(path).status_code == 403, path
         assert owner.get(path).status_code == 200, path
     for path in ("add", f"{ben}/password", f"{ben}/remove", f"{ben}/logout"):
@@ -592,51 +590,19 @@ def test_openai_calls_of_users_ask_for_little_thinking_and_count_what_is_stored(
     assert sent["reasoning_effort"] == "low" and sent["max_completion_tokens"] == 9 and "max_tokens" not in sent
 
 
-# ---------- backup ----------
-
-def test_the_full_backup_restores_and_holds_no_keys(filled, visit, env, tmp_path, monkeypatch):
-    with acting_as(filled["Ana"]):
-        accounts.set_ai_key("anthropic", "ANAS-SECRET-KEY")
-    visit("Ana")
-    r = visit().get("/settings/backup/everything")
-    assert r.headers["content-type"] == "application/zip"
-    assert not list(env.data.glob(".export-*"))   # nothing stays behind
-    back = tmp_path / "back"
-    with zipfile.ZipFile(io.BytesIO(r.content)) as z:
-        assert not any("NOT-IN" in n for n in z.namelist())
-        z.extractall(back)
-    raw = (back / "data" / "accounts.db").read_bytes()
-    assert b"ANAS-SECRET-KEY" not in raw
+def test_a_backup_holds_only_your_own_news_and_the_folders_restore_everyone(filled, visit, env, tmp_path, monkeypatch):
+    """The owner's download is no way into what others read. Copying both folders is the backup of the server."""
+    owner = visit()
+    backup = owner.get("/settings/backup/database").content
+    assert b"zebra" in backup and b"quokka" not in backup and b"walrus" not in backup
+    assert owner.get("/settings/backup/everything").status_code == 404
     before = {n: everything_of(u) for n, u in filled.items()}
-    monkeypatch.setenv("NEWSNEST_CONFIG_DIR", str(back / "config"))
-    monkeypatch.setenv("NEWSNEST_DATA_DIR", str(back / "data"))
+    shutil.copytree(env.config, tmp_path / "back" / "config")
+    shutil.copytree(env.data, tmp_path / "back" / "data")
+    monkeypatch.setenv("NEWSNEST_CONFIG_DIR", str(tmp_path / "back" / "config"))
+    monkeypatch.setenv("NEWSNEST_DATA_DIR", str(tmp_path / "back" / "data"))
     assert {n: everything_of(u) for n, u in filled.items()} == before
     assert accounts.log_in("Ana", "ana-password", "x")
-    with sqlite3.connect(back / "data" / "accounts.db") as c:
-        assert c.execute("SELECT COUNT(*) FROM ai_keys").fetchone()[0] == 0
-
-
-def test_a_backup_says_what_it_could_not_read_and_needs_room(filled, env, monkeypatch):
-    with acting_as(filled["Ana"]):
-        (data_dir() / "newsnest.db").write_bytes(b"not a database, really" * 200)
-    file = export.everything()
-    with zipfile.ZipFile(file) as z:
-        assert f"data/users/{filled['Ana'].id}/newsnest.db" in z.read("NOT-IN-THIS-BACKUP.txt").decode()
-        assert f"data/users/{filled['Ben'].id}/newsnest.db" in z.namelist()
-    shutil.rmtree(file.parent)   # what the download does once it is sent
-    monkeypatch.setattr(export.shutil, "disk_usage", lambda p: SimpleNamespace(free=10))
-    with pytest.raises(export.ExportError, match="disk space"):
-        export.everything()
-    assert not list(env.data.glob(".export-*"))
-
-
-def test_two_backups_at_once_do_not_get_in_each_others_way(filled, env, monkeypatch):
-    first = export.everything()
-    second = export.everything()   # the first may still be on its way to a browser
-    assert first.exists() and second.exists()
-    with export._running:
-        with pytest.raises(export.ExportError, match="already"):
-            export.everything()
 
 
 def test_a_huge_opml_file_is_refused(two, visit):

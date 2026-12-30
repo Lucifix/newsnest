@@ -137,16 +137,13 @@ not include.
 With Docker volumes (the Quick start snippet), copy it in while the container is stopped:
 `docker cp backup.db newsnest:/data/newsnest.db`.
 
-**With several users:** **Download everything** on the same page gives you, the owner, one `.zip` with all databases,
-settings and interests. It holds what everyone reads, so keep it safe. AI keys and logins are left out: after a
-restore, everyone logs in again and adds their key again.
+**With several users:** the download only ever holds your own news, for you as the owner too. Everyone can download
+theirs on the same page. To back up the whole server, stop the container and copy the `config` and `data` folders:
+they hold everyone's files. Keep that copy safe, because `accounts.db` in it holds the AI keys.
 
-- **Restore everything:** stop the container, unpack the `.zip`, and put its `config` and `data` folders in place of
-  yours. Remove `newsnest.db-wal` and `newsnest.db-shm` files that were there before.
+- **Restore everything:** stop the container and put both folders back.
 - **Restore one user:** stop the container and put back only `config/users/<id>` and `data/users/<id>`. The user must
   still be in **Settings → Users**; the name of their folder is on their page there.
-
-Your own copy of the data folder does hold the AI keys, in `accounts.db`.
 
 **Automatic backups before upgrades:** when a new release changes the database layout, NewsNest first
 copies the database to `backups/` in your data folder (for example

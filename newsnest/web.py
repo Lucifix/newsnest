@@ -11,7 +11,6 @@ from urllib.parse import quote, urlencode, urlsplit
 import hashlib
 import logging
 import os
-import shutil
 import sqlite3
 import tempfile
 import threading
@@ -36,7 +35,6 @@ from newsnest.config import ICONS, MAX_TABS, NEWS, WORLD, Config, LoadedConfig, 
 from newsnest.config_edit import (ConfigEditError, edit_config, ensure_section, free_section_key, keys_in,
                                   materialize_sections, remove_where, section_entry, section_list, section_map, tab_room)
 from newsnest.db import get_meta, iso, loads, migrate, parse_iso, session, set_meta, utcnow
-from newsnest import export
 from newsnest.digest import available_days, build_digest
 from newsnest.discovery import (OpmlFeed, add_candidates, good_stories, named_sources, parse_opml, promotion_suggestions,
                              region_words, start_check_thread, _signals)
@@ -178,7 +176,7 @@ def request_authorized(request: Request) -> bool:
 
 
 # Everything else shows and changes only the files of whoever asks. A new page about the server itself goes here
-OWNER_PATHS = ("/settings/users", "/settings/backup/everything", "/docs", "/redoc", "/openapi.json")
+OWNER_PATHS = ("/settings/users", "/docs", "/redoc", "/openapi.json")
 
 
 def owner_only(path: str) -> bool:
@@ -420,7 +418,7 @@ def template_helpers(loaded: LoadedConfig) -> dict:
     categories = loaded.config.scoring.categories if loaded.config else []
     return {"cfg": loaded.config, "version": __version__, "repo_url": REPO_URL, "website_url": WEBSITE_URL,
             "bug_url": f"{REPO_URL}/issues/new?template=bug_report.yml&version={__version__}",
-            "user": current_user(), "is_owner": is_owner(), "several_users": accounts.in_use(),
+            "user": current_user(), "is_owner": is_owner(),
             "asset_version": ASSET_VERSION, "localtime": localtime, "ago": ago, "initials": initials,
             "icon": icon_lookup(loaded),
             "key_points": key_points, "section_labels": section_labels(loaded.config), "host": feed_host,
@@ -1289,17 +1287,6 @@ def database_backup(conn=Depends(get_conn)):
     name = f"newsnest-{datetime.now().strftime('%Y-%m-%d-%H%M')}.db"
     return FileResponse(tmp, media_type="application/vnd.sqlite3", filename=name,
                         headers={"Cache-Control": "no-store"}, background=BackgroundTask(os.unlink, tmp))
-
-
-@app.get("/settings/backup/everything")
-def full_backup():
-    """Everyone's databases and settings in one file (newsnest.export). For the owner only (OWNER_PATHS)."""
-    try:
-        file = export.everything()
-    except (export.ExportError, OSError) as e:
-        return RedirectResponse(f"/settings/app?error={quote(str(e)[:300])}", status_code=303)
-    return FileResponse(file, media_type="application/zip", filename=f"newsnest-all-{datetime.now():%Y-%m-%d-%H%M}.zip",
-                        headers={"Cache-Control": "no-store"}, background=BackgroundTask(shutil.rmtree, file.parent, True))
 
 
 # --- users: the owner's page, and what everyone else can do with their own account ---
