@@ -12,7 +12,8 @@
 {% call group('Backup', footnote='A single .db file with all your items, ratings, saved stories and history. ' ~ ('Config and profile files live in the config folder and are not included.' if is_owner else 'Your settings and interests are not included.')) %}
   <a class="srow sact" href="/settings/backup/database" download><span class="srow-main"><span class="srow-title">Download database backup</span><span class="srow-sub">Consistent copy, safe while NewsNest is running</span></span></a>
 {% endcall %}
-{% call group('Account') %}
+{% call group('Account', footnote=none if is_owner else 'In NewsNest nobody else sees your news, interests or ratings. Whoever runs this server can open the files on it, though, yours too.') %}
+  {% if me %}<div class="srow"><span class="srow-main"><span class="srow-title">Logged in as</span></span><span class="srow-end"><span class="srow-value">{{ me }}</span></span></div>{% endif %}
   {% if not is_owner %}
   {% call expand('Change password…', accent=false) %}
   <form method="post" action="/settings/account/password" class="sform">

@@ -47,7 +47,7 @@
 {% endif %}
 
 {% set ai = status.ai %}
-{% if ai %}
+{% if ai and not needs_key %}
 {% set unpriced = ai.setup|rejectattr('priced')|map(attribute='model')|unique|list %}
 {% set ai_foot = ai.hint if not ai.status else ('No price set for ' ~ unpriced|join(', ') ~ ': its cost counts at Claude Opus rates against the budget.' ~ (' Add it under ai.prices in config.yaml ([0, 0] for a local model).' if is_owner else '') if unpriced else none) %}
 {% call group('AI today', footnote=ai_foot) %}

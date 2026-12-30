@@ -576,6 +576,44 @@ def test_without_a_key_there_is_no_alarm(two, visit):
     assert "Settings → AI key" in ana.post("/api/items/1/summarize", headers={"accept": "application/json"}).json()["message"]
 
 
+def test_without_a_key_pages_do_not_lead_to_what_needs_one(two, visit):
+    fill(two["Ana"], "quokka")
+    with acting_as(two["Ana"]):
+        (config_dir() / "interests.md").write_text("", encoding="utf-8")   # not set up yet
+    ana = visit("Ana")
+
+    def seen():
+        return {"home": ana.get("/").text, "profile": ana.get("/profile").text, "general": ana.get("/settings/general").text,
+                "status": ana.get("/status").text}
+    before = seen()
+    assert "Add my AI key" in before["home"] and "Get key points" not in before["home"]
+    assert "Add your AI key" in before["profile"] and "Draft my profile" not in before["profile"]
+    assert "Add your AI key" in before["general"] and "claude-haiku" not in before["general"] + before["status"]
+    r = ana.post("/settings/general", data={"min_final": "4", "daily_usd": re.search(r'name="daily_usd" value="([^"]+)', before["general"])[1],
+                                            "summary_language": "English"}, follow_redirects=False)
+    assert "saved=general" in r.headers["location"]
+    with acting_as(two["Ana"]):
+        accounts.set_ai_key("anthropic", "ANAS-OWN-KEY")
+    after = seen()
+    assert "Set up my profile" in after["home"] and "Get key points" in after["home"] and "Draft my profile" in after["profile"]
+    assert "claude-haiku" in after["general"] and "claude-haiku" in after["status"]
+    owner = visit().get("/").text   # as before, with or without a key on the server
+    assert "Set up my profile" in owner and "Add my AI key" not in owner
+
+
+def test_small_things_people_look_for(two, visit, app, env):
+    assert ">Ana<" in visit("Ana").get("/settings/app").text and ">admin<" in visit().get("/settings/app").text
+    with TestClient(app) as c:   # the name is right, so the password is what to type again
+        page = c.post("/login", data={"name": "Ana", "password": "no"}).text
+        assert re.search(r'name="password"[^>]*autofocus', page) and not re.search(r'name="name"[^>]*autofocus', page)
+        assert re.search(r'name="name"[^>]*autofocus', c.get("/login").text)
+    path = env.config / "config.yaml"
+    path.write_text(path.read_text(encoding="utf-8").replace("timezone: UTC", "timezone: Europe/Ljubljana"), encoding="utf-8")
+    with acting_as(accounts.add_user("Eva", "eva-password")):
+        cfg = load_config(config_dir()).config
+        assert cfg.timezone == "Europe/Ljubljana" and not cfg.region.country
+
+
 def test_prices_of_users_models_do_not_change_the_owners_budget(two, cfg):
     model = ai.SERVICES["openai"].scoring
     assert ai.model_price(model, ai.known_prices(cfg)) is None   # as today: counted at the highest rate

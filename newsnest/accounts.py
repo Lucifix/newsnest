@@ -29,6 +29,8 @@ from typing import Iterator
 from urllib.parse import quote
 
 from newsnest.bootstrap import EXAMPLE_DIR, config_dir, data_dir, env_folder
+from newsnest.config import load_config
+from newsnest.config_edit import edit_config
 from newsnest.db import iso, migrate, parse_iso, session, transaction, utcnow
 from newsnest.users import OWNER, PerUser, User, acting_as, current_user
 
@@ -307,6 +309,7 @@ def _add_user(name: str, password: str) -> User:
     if not in_use():
         path().parent.mkdir(parents=True, exist_ok=True)
         os.close(os.open(path(), os.O_CREAT | os.O_WRONLY, 0o600))   # before anything is in it
+    owners = load_config(env_folder("CONFIG_DIR")).config   # the owner's: people in one household read the same clock
     user = User(secrets.token_hex(6))
     with acting_as(user):
         folders = config_dir(), data_dir()
@@ -316,6 +319,8 @@ def _add_user(name: str, password: str) -> User:
         folders[1].mkdir(parents=True)
         with acting_as(user):
             prepare()
+            if owners:
+                edit_config(lambda data: data.__setitem__("timezone", owners.timezone))
         with _open() as conn:
             conn.execute("INSERT INTO users (id, name, name_key, password, created_at) VALUES (?, ?, ?, ?, ?)",
                          (user.id, name, _name_key(name), _hash_password(password), iso(utcnow())))

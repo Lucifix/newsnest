@@ -276,7 +276,7 @@ MESSAGE_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 # offline reading, and what app.js remembers. Their cookies go when someone logs in
 NAME_FIELD = """
 <input name="name" value="{value}" placeholder="Name" autocomplete="username" autocapitalize="off"
- autocorrect="off" spellcheck="false" maxlength="80" autofocus required>"""
+ autocorrect="off" spellcheck="false" maxlength="80" {focus}required>"""
 FORGET_SCRIPT = """
 <script>try{localStorage.clear();sessionStorage.clear()}catch{}try{caches.delete("newsnest-pages")}catch{}</script>"""
 DEVICE_COOKIES = ("newsnest_filter", "newsnest_feed", "newsnest_swipe_later")
@@ -287,8 +287,8 @@ def _login_page(target: str, error: str = "", name: str = "", status: int = 200)
     several = accounts.in_use()
     return HTMLResponse(LOGIN_PAGE.format(
         error=f'<p class="err">{html_escape(error)}</p>' if error else "", next=html_escape(target, quote=True),
-        name=NAME_FIELD.format(value=html_escape(name, quote=True)) if several else "",
-        head=FORGET_SCRIPT if several else "", focus="" if several else "autofocus "), status_code=status)
+        name=NAME_FIELD.format(value=html_escape(name, quote=True), focus="" if name else "autofocus ") if several else "",
+        head=FORGET_SCRIPT if several else "", focus="autofocus " if name or not several else ""), status_code=status)
 
 
 def _safe_next(target: str) -> str:
@@ -423,6 +423,11 @@ def icon_lookup(loaded: LoadedConfig):
     return icon
 
 
+def _needs_key() -> bool:
+    """A user without an AI key: pages then don't offer what only the AI can do. The owner's is set on the server."""
+    return not is_owner() and accounts.ai_key() is None
+
+
 def template_helpers(loaded: LoadedConfig) -> dict:
     tz = tz_of(loaded)
 
@@ -433,7 +438,7 @@ def template_helpers(loaded: LoadedConfig) -> dict:
     categories = loaded.config.scoring.categories if loaded.config else []
     return {"cfg": loaded.config, "version": __version__, "repo_url": REPO_URL, "website_url": WEBSITE_URL,
             "bug_url": f"{REPO_URL}/issues/new?template=bug_report.yml&version={__version__}",
-            "user": current_user(), "is_owner": is_owner(),
+            "user": current_user(), "is_owner": is_owner(), "needs_key": _needs_key(),
             "asset_version": ASSET_VERSION, "localtime": localtime, "ago": ago, "initials": initials,
             "icon": icon_lookup(loaded),
             "key_points": key_points, "section_labels": section_labels(loaded.config), "host": feed_host,
@@ -1542,7 +1547,9 @@ def _section_page(request: Request, key: str, conn, loaded: LoadedConfig, **extr
 def settings_page(page: str, request: Request, conn=Depends(get_conn), loaded: LoadedConfig = Depends(get_loaded)):
     if page not in SETTINGS_PAGES:
         raise HTTPException(404)
-    return _settings(request, page, conn, loaded, require_cfg=page != "about")  # a broken config is when people need the bug link
+    # On a shared browser: whose settings these are
+    me = "admin" if is_owner() else getattr(accounts.find(current_user()), "name", "") if page == "app" else ""
+    return _settings(request, page, conn, loaded, me=me if accounts.in_use() else "", require_cfg=page != "about")  # a broken config is when people need the bug link
 
 
 def _lines(text: str) -> list[str]:

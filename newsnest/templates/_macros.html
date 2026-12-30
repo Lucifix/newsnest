@@ -80,7 +80,7 @@
 {% if r.snippet %}<p class="snippet clamp-{{ lines }}">{{ r.snippet }}</p>{% endif %}
 {% if sm %}
 {{ summary_body(sm.row, lines, open, under_snippet=r.snippet) }}
-{% elif c.can_summarize %}{{ summarize_button(c.lead.id, lines, r.summary_status == 'error') }}
+{% elif c.can_summarize and not needs_key %}{{ summarize_button(c.lead.id, lines, r.summary_status == 'error') }}
 {% endif %}
 </div>
 {% endmacro %}

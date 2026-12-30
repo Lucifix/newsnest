@@ -1,5 +1,5 @@
 {% extends "_settings_layout.html" %}
-{% from "_settings_ui.html" import group, toggle_row, input_row %}
+{% from "_settings_ui.html" import group, toggle_row, input_row, link_row %}
 {% block stitle %}General{% endblock %}
 {% block page %}
 {# Every control saves as soon as it changes; without JS the Save button below does it #}
@@ -25,6 +25,12 @@
                  sub='Summaries, scoring reasons and profile suggestions', width='8.5em') }}
   {% endcall %}
 
+  {% if needs_key %}
+  <input type="hidden" name="daily_usd" value="{{ '%.2f'|format(cfg.budget.daily_usd) }}">
+  {% call group('AI', footnote='Without a key you see the newest stories first, without scores and key points.') %}
+    {{ link_row('/settings/ai', 'Add your AI key', sub='Claude or OpenAI') }}
+  {% endcall %}
+  {% else %}
   {% call group('AI', footnote='Spent today: $%.2f. When the budget runs out, new stories show unscored until tomorrow. %s'|format(spent, 'The provider and models are set under ai and scoring in config.yaml.' if is_owner else 'The AI uses your own key: Settings → AI key.')) %}
     {% for t in ai_setup %}
     <div class="srow"><span class="srow-main"><span class="srow-title">{{ t.label }} model</span><span class="srow-sub">{{ t.provider }}</span></span>
@@ -32,6 +38,7 @@
     {% endfor %}
     {{ input_row('daily_usd', 'Daily budget', '%.2f'|format(cfg.budget.daily_usd), type='number', unit='$', step=0.05, min=0, width='5em') }}
   {% endcall %}
+  {% endif %}
 
   <noscript><button class="button" type="submit">Save</button></noscript>
 </form>

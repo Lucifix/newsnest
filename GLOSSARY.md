@@ -1,9 +1,18 @@
 # NewsNest
 
-A self-hosted news reader for one reader: it collects stories from many outlets, scores them against the
+A self-hosted news reader. Everyone who uses it is a reader with a feed of their own: it collects stories from many outlets, scores them against the
 reader's interests and shows them as one ranked feed.
 
 ## Language
+
+### Who uses it
+
+**Owner**:
+Whoever runs the server. Logs in with `NEWSNEST_PASSWORD`, as `admin` once there are other users, and adds them.
+_Avoid_: administrator role (there is one owner, set by the server, not a right that can be given)
+
+**User**:
+Anyone the owner added. Has their own feeds, interests, ratings, settings and AI key, and sees nobody else's.
 
 ### Stories and the feed
 

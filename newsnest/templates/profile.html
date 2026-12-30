@@ -26,7 +26,11 @@
 {% endcall %}
 {% endif %}
 {% if request.query_params.get('localpack') is not none %}<p class="callout ok">Added {{ request.query_params.get('localpack') }} local feeds. Their first headlines arrive within about 15 minutes.</p>{% endif %}
-{% if onboarding %}
+{% if onboarding and needs_key %}
+{% call group('Your interests need the AI', footnote='The AI uses your interests to rank the news. With a key it can also write them for you, from headlines you rate. You pay the AI service yourself, up to a daily limit.') %}
+  {{ link_row('/settings/ai', 'Add your AI key', sub='Claude or OpenAI') }}
+{% endcall %}
+{% elif onboarding %}
 {% call group('Get started: rate some headlines', footnote='Mark what you\'d want to see (👍) and what you\'d skip (👎). Aim for about 30, at least 10. Then the AI (' ~ (cfg.scoring.profile_model if cfg else '') ~ ') writes a first interests.md for you to edit.') %}
   {% for it in items %}
   <div class="srow">
