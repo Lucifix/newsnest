@@ -1,276 +1,219 @@
-# Several readers on one NewsNest
+# Several users on one NewsNest
 
-Status: planned, nothing built. From [issue #100](https://github.com/Lucifix/newsnest/issues/100), where a household ran
-its own version with three readers. Tried with throwaway prototypes and reviewed by a second Claude session on 23
-December 2026.
+Status: planned, nothing built. From [issue #100](https://github.com/Lucifix/newsnest/issues/100). Rewritten on 30
+December 2026: the AI key is no longer shared, which removes most of the complicated parts.
 
-## Problem
+## In short
 
-Today a household needs one NewsNest per person, and each downloads the same feeds. One instance should serve several
-people, each with their own feeds, interests, ratings and ranking.
+- The owner adds a user with a name and a password, and is the only admin.
+- Each user has their own feeds, interests, ratings, saved stories and settings.
+- Each user enters their own AI key. Without one they see the newest stories first. **The owner's key is never used for
+  anyone else.**
+- Nobody can see or change another user's news. The owner runs the server, so they can open every file on it.
+- An install that never adds a user doesn't change: same news, cost, login and files.
 
-**Two rules come before the feature:**
+| Step | What | What people notice |
+|---|---|---|
+| 1 | Prepare the code | Nothing |
+| 2 | Protect the home network, and keep slow users away from the owner's news | Nothing |
+| 3 | Users, login, own AI keys, backup | **Settings → Users** |
 
-1. An install that never adds a reader must not notice. Same feed, same AI calls and cost, same login, same files.
-2. Adding readers must not change the owner's news, slow it down or use up the owner's AI budget.
+**Still to decide**
 
-Every merge to `main` publishes `latest`, and many installs follow it. So every step must be safe to ship alone, and
-"add a reader" can't appear until nothing leaks between readers.
+1. Which AI services can users choose at first? Suggested: only Claude, others later.
+2. The household in #100 signs in through a proxy and keeps all users in one database, so it can't switch to the first
+   version. Suggested: tell them now, and look at both later.
 
-## The idea: everyone has a complete NewsNest of their own
+Everything below is for whoever builds it.
+
+---
+
+## Rules
+
+1. **An install without users must not notice.** Every merge to `main` publishes `latest`, so this holds for each pull
+   request, also half-way through a step.
+2. **Users must not change, slow down or stop the owner's news**, or spend the owner's AI money.
+3. "Add a user" appears only in the last pull request, when everything else is in.
+4. The owner's `config.yaml` gets no new keys and the owner's database no new layout. Going back a release keeps working.
+
+## Files
 
 ```
-config/                  the owner's files, exactly as today
-data/newsnest.db         the owner's database, exactly as today
-data/accounts.db         names, passwords, logins, AI access (made when the first reader is added)
-config/readers/<id>/     config.yaml, interests.md, seed_examples.md of that reader
-data/readers/<id>/       newsnest.db of that reader
+config/, data/newsnest.db    the owner's, exactly as today
+data/accounts.db             names, password hashes, logins, AI keys (made when the first user is added)
+config/users/<id>/           config.yaml, interests.md, seed_examples.md
+data/users/<id>/             newsnest.db, backups/
 ```
 
-Every reader has their own feeds, sections, muted and watched words, language, place, interests and reading. Only two
-things are shared: **the download** of a feed several people follow, and **the server's AI key** for those who may use it.
+`<id>` is random and never used again. A new user starts from `config.example/` and the normal first-run setup, with a
+fresh database.
 
-The app finds its files through two functions, `config_dir()` and `data_dir()`. When those answer for the right reader,
-the rest of the app works unchanged, the Settings pages included.
+Why a database each, and not one shared one: the owner's stays untouched, a forgotten filter can't show someone else's
+reading, and removing a user means deleting two folders. FreshRSS and Miniflux also keep articles per user.
+The price is disk: about 90 to 130 MB per 50,000 articles, and up to four times that with the upgrade copies.
 
-**Why not share the feeds?** The owner's feeds can be private: a home server, or a paid newsletter with a secret in its
-address. Sharing by default would show them to everyone. What is lost: a feed the owner adds doesn't reach the others by
-itself.
+Because each user has a complete `config.yaml` and database, `ai`, `budget`, `scoring`, status and AI costs are simply
+their own. The existing code and pages work for them, and nothing is merged from the owner's file.
 
-**Why not one shared database?** That was the proposal in the issue and the first version of this plan. It moves 22
-columns out of `items` and adds a reader to about 150 lines of SQL.
+## Step 1: `refactor/user-context`
 
-| | One shared database | One per reader |
-|---|---|---|
-| The owner's database | Rebuilt once, for every install | Untouched |
-| Going back to the release before | Only by restoring a backup | Works |
-| A forgotten filter in the code | Shows someone else's reading | Can't happen: it isn't in that file |
-| Readers' own feeds | Changed the owner's feed when tried | Can't touch the owner's |
-| Removing a reader | Delete rows in many tables | Delete two folders |
-| Disk | About 10% more, plus little per reader | One full copy per reader (about 90 MB for 50,000 articles) |
-| Key points | Written once for everyone | Each reader's own. Sharing 50 of them would save about 4 cents with the default model |
+One place says who the code is working for, and `config_dir()` and `data_dir()` (`bootstrap.py`) answer for that user.
 
-## What the prototype showed
+- A `ContextVar` holds the current user. The login middleware sets it, and the owner's folders come from the environment
+  as today. In this step it is always the owner.
+- **No default.** Reading it unset raises an error and never falls back to the owner.
+- FastAPI passes it on to pages, dependencies, `asyncio.to_thread` and background tasks (tested). New threads don't get
+  it. Set it by hand in:
+  - the scheduler job, and startup (`migrate`, `_refile` in `lifespan`)
+  - the three threads: `run_now` (`web.py`), `start_check_thread` (`discovery.py`), `start_icon_thread` (`catalog.py`)
+  - command-line tools: `runner`, `spike`, `catalog --check`
+  - `demo/build.py` and `tests/conftest.py`
+- Public pages have no user. `/health` always answers for the owner and gives details only to the owner.
+- These are one per app today and must be one per user: `_tick_lock`, `_manual_run`, `_check_lock`, `_warm_lock`.
+- When a feed check ends, look again for feeds still on `checking`. Today a second import during a check hangs (tested).
 
-About 140 changed lines on a copy of `main` (288e585), run for 10 simulated hours with 10 feeds, fake sites and a fake
-AI, and compared with `main` itself:
+## Step 2: `refactor/user-safety`
 
-| Check | Result |
+**A safe web client for users.** Everything a user can start uses it:
+
+| What | Where today |
 |---|---|
-| No readers added | Database, AI prompts and downloads identical |
-| Two readers added | The owner's whole database and prompts identical |
-| The same, with a budget so small that the owner reaches it | Still identical |
-| A reader with other feeds, sections and words, against their own separate NewsNest | Articles, stories, scores, key points and AI calls identical |
-| Feed downloads for three people | 277 shared ones, the same as for one, plus 30 for a feed only one of them has |
-| A reader's turn is stuck | The owner's next 20 turns ran normally |
-| A limit of $0.12: one very long answer, then ten requests at once | $0.121 both times. Today's check lets one such answer cost $0.33 |
-| `main` opens the owner's files afterwards | Works |
-| 102 page requests as three people | Nobody's text on someone else's page |
-| 27 of the 29 form addresses, sent as one reader | The others' databases, `config.yaml` and profiles untouched |
-| The app's own 455 tests | Pass, after telling the tests and the demo that they act as the owner |
+| Feeds | `fetchers/base.py` `make_client`, `http_get` |
+| Article pages for key points | `summaries.py` `extract_article` |
+| Missed this | `missed.py` |
+| Check of new Discover and OPML feeds | `discovery.py` `check_pending`, which makes its own client |
+| Feed finder, OPML links | `feedfinder.py` `finder_client` |
+| Source and catalog icons | `icons.py`, `catalog.py` |
 
-An earlier prototype on the version before also showed: a reader's database destroyed while running doesn't affect the
-others, a reader who joins later gets their stories and causes few extra downloads (277 instead of 270), and a reader
-who types the address of the owner's home feed gets nothing.
+- **Public addresses only, checked on the address actually connected to**, for every redirect. Checking first and
+  connecting later can be tricked (tested). Also refuse `64:ff9b::/96`, which can hide a home address and counts as
+  public today (tested).
+- **Limits:** 10 MB after unpacking and 30 seconds in total. Today's timeout counts only silence, so a page sending one
+  byte per second is never stopped (tested).
+- The connection check needs a private part of httpx 0.28 (`_pool._network_backend`), so a test must guard it. A client
+  with its own transport ignores `HTTPS_PROXY` (tested). With a proxy set, use a normal client and check the name only.
+- A test fails when code running for a user makes any other client.
+- Not solved: home devices with a public IPv6 address. Say so in the docs.
+- The owner's feeds keep today's client, because some point at home servers on purpose. The feed finder and icons
+  already allow only public addresses, so they use the safe check for everyone.
 
-## Design
+**Two jobs.** The owner's job and lock stay as today. A second job goes through the other users, one at a time.
 
-**Who is it for.** One place decides which reader a request or a turn is for. **It has no default.** Code that forgets it
-stops with an error and never falls back to the owner. The scheduler, startup, the command-line tools, the demo and three
-background threads ("Fetch everything now", the feed check, the catalog icons) have to say it themselves.
+- Each turn has a time limit (5 minutes), checked between feeds, articles and AI calls. The next round starts with the
+  user after the last one served, so one slow user can't keep the others waiting.
+- For users, AI calls have a 60 second timeout and no automatic retries. After `AIUnavailable`, skip the rest of that
+  user's AI steps this turn. With today's settings a silent AI could hold a turn for about 15 minutes.
+- An error in one turn is logged and skipped. It never reaches the owner's banner or `/health`.
+- "The scheduler has not run" shows after 5 minutes. For users use 30, since they wait for each other.
 
-**Two jobs.** The owner's work stays one job with its own lock, exactly as today. All other readers share a second job.
+**Downloads aren't shared.** Each user fetches their own feeds. That is simpler, but means more requests from one home.
 
-- Today everything shares one lock. With readers in it, one slow site or AI would stop the owner's news, and after 5
-  minutes show the red banner.
-- The readers' job starts when the owner's turn ends, or after 5 minutes if that one is stuck. When it ran first in the
-  prototype, feeds were downloaded twice (577 instead of 307).
-- Each reader's turn has a time limit. When the AI can't be reached, that reader's AI work stops for this turn.
-- An error in one reader's turn is logged and skipped. A reader's failing feed never raises the owner's banner or turns
-  `/health` to degraded.
+- Users' feeds are fetched at most every 30 minutes, and each user can have at most 100, feeds on trial included.
+- The pause per site (`HOST_SPACING`) and a site's "come back later" (403, 429) are remembered for the whole app. Users
+  wait for them. The owner's feeds never wait for a user.
+- A site can still block the home address because of a user. That risk is accepted.
 
-**Downloading.** A feed someone fetched a moment ago isn't downloaded again: the next reader gets the same copy.
+## Step 3: users
 
-- The owner never gets a copy, and always asks the site as today. So readers can't change the owner's news.
-- A copy is shared only for exactly the same address, and only if every address on the way to it was public. An owner's
-  feed that redirects to a home server is never shared. `normalize_url` is not good enough here: it drops parts that can
-  hold a secret.
-- The pause between requests to one site, and a site's "come back later", count across both jobs for readers. Otherwise
-  their feeds could get the owner's address blocked.
-- Copies are kept in memory only. A reader with an older version takes the new copy at once.
-- Each reader has a maximum number of feeds.
+Several pull requests, each safe alone. The last one makes **Settings → Users** visible.
 
-**One safe way to download.** Everything a reader can start goes through one web client: feeds, links inside feeds
-(for key points), Missed this, icons, the feed finder and the check of new Discover and OPML feeds.
+### 3a. `refactor/user-accounts`: accounts and login
 
-- It allows public addresses only, checked on the address actually connected to, on every redirect. Checking first and
-  connecting later can be tricked (tried), and `64:ff9b::c0a8:101`, a home address in disguise, counts as public today
-  (tried).
-- It has a limit on size and on total time. Today's timeout only counts silence: a page sending one byte per second is
-  never stopped (tried).
-- It uses a private part of httpx, so a test has to guard it. With an outgoing proxy it can only check the name.
-- A test fails when code that runs for a reader makes any other client.
-- Home devices with a public IPv6 address can't be recognised. The docs must say so.
-- The owner's own feeds may still point at home servers.
+**`accounts.db`** has its own layout number and migrations. Its files are readable by the app's user only (0600).
 
-**Settings.** Each reader's `config.yaml` has today's format, with **no new keys**. These always come from the owner's
-file, whatever the reader's says: `ai`, `budget`, `http`, and from `scoring`: `model`, `profile_model`, `effort`,
-`batch_size`, `min_batch`, `max_wait_minutes`. With their own AI key, a reader has their own `ai`, `budget` and models.
-Today one form saves the budget together with language and place, so it must be split. Menus are in English for everyone,
-and headlines stay in the article's language.
+- `users`: id, name, name in lower case (unique), password hash and salt, created, last seen
+- `sessions`: token hash, user id, created, last used
+- `ai_keys`: user id, service, key
 
-**A new reader** goes through the same first-run setup as a new install. The owner can offer some of their own feeds to
-start with: they tick which ones, from a list that shows the full addresses, and nothing is ticked at first.
+**The owner's login doesn't change:** `NEWSNEST_PASSWORD`, the same cookie, still logged in after the update. Check the
+owner's cookie first, **without opening `accounts.db`**. If that file is missing, broken or from a newer release, users
+can't log in and the owner carries on.
 
-**Updates.** Each database is updated and backed up on its own. If a reader's update fails, only that reader is locked
-out, with a message.
+**Users:**
 
-**Login.** The owner's password stays `NEWSNEST_PASSWORD`, and the session cookie is worked out as today, so nobody is
-logged out by the update. Other readers get a name and a password. The login page asks for a name only when there is
-more than one reader, and an empty name still means the owner.
+- The login page asks for a name only when there are users. An empty name means the owner.
+- Passwords: at least 8 characters, scrypt (2^15, r=8, p=3), one at a time. Python needs `maxmem` raised (tested).
+- Sessions: a random token per device, valid for a year. Only its hash is stored. The token uses today's cookie name, so
+  a device is logged in as one person only.
+- Never read `accounts.db` or run scrypt directly in the `async` code: it would freeze the app for everyone.
+- After 5 wrong passwords for a name from one network address, answer "try again later" for up to 30 seconds. Never lock
+  an account. The owner's login keeps today's 1.5 second wait and never waits for scrypt.
+- An unknown name gives the same answer, after the same time, as a wrong password.
+- Don't compare `Origin` with `Host`: that can lock people out behind some reverse proxies. `SameSite=Lax` stays.
 
-- **The owner's cookie is checked first, without opening `accounts.db`.** If that file is broken, missing or from a newer
-  release, readers are locked out and the owner carries on. It has its own layout number.
-- Reading it and working out passwords must not run in the async code, or one slow login freezes the app for everyone.
-- Passwords: scrypt with one of the settings OWASP lists (2^15, r=8, p=3: 32 MB), one at a time. Python needs `maxmem`
-  raised for it. The owner's password doesn't go through that queue.
-- Sessions: a random token per device, valid for a year like the owner's. Only its hash is stored, so a copied backup
-  can't be used to log in. "Log out everywhere" ends all of them, and so does a new password.
-- Wrong passwords slow down further tries for that name **from that network address**. A device that logged in before
-  skips the wait, and the queue is short. So an attacker can't keep the real person out.
-- An unknown name and a wrong password get the same answer, after the same time.
-- Login refuses a form only when the browser itself says it comes from another site (`Sec-Fetch-Site: cross-site`).
-  Comparing addresses would lock out people behind some reverse proxies.
-- Logging out becomes a button (POST), so a link can't log someone out.
-- A reader's id is random and never used again.
+**Who may do what.** Almost everything belongs to the user. Only these are for the owner: Settings → Users, the full
+backup, `/docs`, `/redoc` and `/openapi.json`. A test lists all routes and fails for one nobody has marked as public,
+user or owner.
 
-**Forgotten password.** NewsNest doesn't send mail. The owner sets a new password in **Settings → Readers**, which logs
-that reader out everywhere. Readers can change their own name and password, after typing the current password. An owner
-who forgets theirs changes `NEWSNEST_PASSWORD` on the server, as today.
+**Two people on one browser.** Only when there are users:
 
-**Two people on one browser.** Stories are numbered from 1 in every database, so an old tab of one person could mark a
-different story for the next. Every page carries its reader's id, and actions from another reader's page are refused.
-Login and logout clear the offline pages, the filter and swipe cookies and the browser's storage.
+- The login page clears the offline pages (`newsnest-pages`), browser storage, and the filter, feed and swipe cookies.
+- Stories are numbered from 1 in every database, so an old tab could mark the wrong story. Login sets a readable cookie
+  with the user's id, and each page carries the id it was made for. `app.js` compares them before it sends anything and
+  when the page is shown again, and reloads if they differ. (`sendBeacon` can't send a header, so the page must check.)
 
-**Roles.** Every reader manages their own feeds, sections, words and profile. The owner also manages the server's AI, the
-network settings, status, backup and readers. Every route is marked public, reader or owner, `/docs` and `/openapi.json`
-too. An unmarked one is refused, and a test goes through all of them and all Settings actions. `/health` gives its
-details to the owner only. The owner runs the server and can see every reader's files. The page says so.
+### 3b. `refactor/user-ai-keys`: own AI keys
 
-**Which AI key.** Two people decide, each about their own money:
+- **Settings → AI key** for users: enter, replace or remove it. The page shows only that a key is set.
+- Suggested for the first version: Claude only, with today's default models. Users never set an address: it could point
+  into the home network.
+- `AIClient` gets the user's key directly. Pass key **and** address every time: left out, the AI libraries quietly use
+  the owner's from the environment (tested).
+- **No key means no call.** A user's code must never read `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `api_key_env`. A test
+  sets the owner's key, runs everything as a user without one, and fails if any call is made.
+- `budget.daily_usd` in the user's own config limits their own spending, with today's check. That check can be passed:
+  one long answer cost $0.32 with a limit of $0.10 (tested). It exists today and is a separate fix.
+- Without a key: newest first, no key points, no red banner, and a line that says where to add one. Texts that mention
+  the container environment are for the owner only.
 
-| Who | Decides |
-|---|---|
-| The owner, for each reader | May they use the server's key? No, or yes up to an amount per day |
-| The reader | Server's key (if allowed), their own key, or no AI |
+### 3c. `refactor/user-backup`: updates and backup
 
-- The owner must answer when adding a reader. Nothing is filled in, because it spends the owner's money.
-- **Readers' limits come on top of the owner's budget.** `budget.daily_usd` stays the owner's alone, so readers can't use
-  it up. The page shows the most that can be spent in a day: the owner's budget plus all limits.
-- **A reader's limit must really hold.** Before each call its highest possible cost is set aside, and the answer may only
-  be as long as the rest of the limit pays for. Today's check assumes 4,000 tokens, while calls allow 16,000. The owner's
-  own calls keep today's check.
-- A profile draft uses the expensive model. With a small limit it can fail, so the page suggests an amount that is enough.
-- **Never switch by itself.** When a reader's own key fails or reaches its limit, their stories stay unscored with a
-  message. Falling back to the server's key would spend the owner's money without asking.
-- No AI means newest first, with no key points.
-- Limits are in dollars, so they do nothing for a free local model. There the time limit per turn helps.
-- Own keys work with a fixed list of services. The key, address and organisation are always passed on: left out, both AI
-  libraries quietly take the owner's from the environment (tried). An empty key is refused.
-- An own key is stored in `accounts.db` and never shown again. It isn't hidden from whoever runs the server.
+- The owner's database is updated at startup, as today. Each user's is updated at the start of their turn. Until then
+  they see a short "updating" page. If it fails, only that user is locked out, with a message.
+- **Download database backup** stays, and gives each person their own database.
+- With users, the owner also gets **Download everything**: one file with all databases, all config folders and
+  `accounts.db`, without AI keys and logins. It does contain everyone's reading and the password hashes. Check free
+  space first and clean up afterwards.
+- `docs/install.md` explains restoring everything and restoring one user. AI keys must be entered again.
+- The automatic copies of `accounts.db` in `backups/` do contain the keys. Say so.
 
-**A reader away for 7 days** isn't scored until they come back, to save AI calls. Their feeds are still collected, so
-nothing is lost. The owner's scoring never pauses.
+### 3d. `feature/users`: Settings → Users
 
-**Backup.** With readers, the download is one file with all databases, `config/` and the profiles. It contains
-everyone's reading and password hashes, so it is for the owner only. AI keys are left out and have to be typed in again
-after a restore. The automatic copies in `backups/` do contain them. Each reader may download their own data, also before
-they are removed. `docs/install.md` must explain restoring everything and restoring one reader.
+- Add a user, set a new password, log them out everywhere, remove them. The list shows last seen and disk use.
+- Users can change their own password, after typing the current one, and log out everywhere. A new password also ends
+  their other logins.
+- NewsNest sends no mail, so a forgotten password is reset by the owner.
+- Removing asks for the name, ends the logins, waits for a running turn to stop, then deletes both folders and the
+  account. The page offers that user's backup first.
+- The page says that the owner can open every user's files.
+- Update `docs/install.md` ("a single shared password"), `docs/configuration.md` and the README. Switch the page off in
+  the demo.
 
-**Disk.** A reader's database is as big as the owner's: about 90 to 130 MB for 50,000 articles, and up to four times
-that with the three upgrade copies. Articles are never deleted, as today. **Settings → Readers** shows the size.
+## Tests that must pass
 
-## Steps
+- **No users:** same database, AI prompts, downloads, login and `/health` as the release before.
+- **With users:** the owner's database, prompts and `/health` are still the same.
+- **No leaks:** give each user different marked text, open every page as each, and fail if someone else's appears. Do
+  every action as one user, all 20 Settings actions included, and check that the others' files didn't change.
+- **Money:** a user without a key never causes an AI call.
+- **Home network:** each row of the table in step 2 refuses a private address, a redirect to one, and a name that
+  changes its address in between.
+- **Failure:** a site that drips, a silent AI, a broken or locked user database, a broken `accounts.db`. The owner
+  carries on each time.
+- **Going back:** the release before starts with the new files present. A cookie from it still works after the update.
+- **Before 3d ships:** all of this on a copy of the maintainer's real database, and a try on a Raspberry Pi with three
+  users.
 
-Each is one pull request that is safe to ship alone. The fixes that came out of planning,
-[#103](https://github.com/Lucifix/newsnest/issues/103) and [#104](https://github.com/Lucifix/newsnest/issues/104), are
-merged.
+## Dropped from the earlier version
 
-| # | Pull request | What users notice |
-|---|---|---|
-| 1 | `fix/download-limits`: the safe web client, and generous size and time limits for every download | A stuck site no longer stops all news |
-| 2 | `refactor/reader-context`: one place says who it's for, always the owner | Nothing |
-| 3 | `feature/logout-button`: logout by button, offline pages cleared, a role on every route | **Log out** is a button |
-| 4 | `refactor/reader-turns`: the second job, shared downloads, limits that hold. Nobody uses it yet | Nothing |
-| 5 | `feature/reader-accounts`: names, login, setup, server's key or no AI, backup | **Settings → Readers** |
-| 6 | `feature/reader-ai-keys`: readers can use their own AI key | **My AI key** for each reader |
-| 7 | Optional: sign-in by a trusted proxy header | Off by default |
-
-No step changes the owner's database, so none needs a waiting period, and going back to an older release keeps working.
-Before step 5 ships, all checks run on a copy of the maintainer's real database.
-
-## How we prove nothing changed
-
-The prototype's checks become tests, and each step must pass them:
-
-- **The owner.** With and without readers, also with a tiny budget: same database, prompts, downloads and `/health`.
-- **A reader** gets what their own separate NewsNest would get.
-- **No leaks.** Fill readers with different marked text, request every page as each, and fail if someone else's text
-  appears. Do every action as one, all Settings actions included, and check that the other files didn't change.
-- **Failure.** Break, lock or delete one reader's database, then `accounts.db`. Hang a site and the AI. The owner carries
-  on each time.
-- **Limits.** Long answers and many requests at once never pass a reader's limit.
-- **Going back.** The release before opens the owner's files after readers were added.
-- **Existing sessions.** A cookie from the release before still works after the update.
-
-## Checked against other apps
-
-Read in their code and docs on 23 December 2026, plus the OWASP pages on
-[passwords](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html),
-[sessions](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html) and
-[login](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html).
-
-| | How they do it | Here |
-|---|---|---|
-| [FreshRSS](https://github.com/FreshRSS/FreshRSS) | Feeds and articles stored separately per user | The same |
-| | Local addresses blocked by default since 1.30 | The same for readers other than the owner |
-| | A user's feed could fake the proxy login header (CVE-2025-46341) | Step 7 must be tested against this |
-| [Miniflux](https://github.com/miniflux/v2) | Feeds and articles copied per user | The same |
-| | Only the hash of a session is stored | The same |
-| | Checks for private addresses when connecting | The same |
-| [Jellyfin](https://github.com/jellyfin/jellyfin) | One shared library, watched state per user | Different: news feeds are personal |
-| | The last administrator can't be removed | The owner can't be removed |
-| | Can disable an account after wrong passwords | Slows down instead, so nobody gets locked out |
-
-None of them scores with AI, so the money limits have no example to follow.
-
-## Not yet proven
-
-- Real feeds, a real AI and a real database. The prototype used made-up ones.
-- Speed, memory and disk use with several readers on a Raspberry Pi.
-- Login, setup, storing keys, backup and the offline pages: designed here, not built.
-- Several people reading while both jobs run.
-- The safe web client against real public sites: only that it blocks private ones was tried.
+- Sharing the owner's AI key, with limits per user and a cost overview
+- Sharing feed downloads between users
+- Offering the owner's feeds to a new user
+- Pausing users who are away. Their AI is their own money now
 
 ## Not in this plan
 
-- Translating the interface. It's a separate topic with its own decision.
-- A public service for strangers: no sign-up page, email or abuse protection.
-- Moving the household's own version over. It keeps all readers in one database, so it needs a script that splits it, and
-  it signs in through a proxy (step 7). They should hear early that neither is in the first version. Their database layout
-  is numbered 22. Before NewsNest's own layout gets to 20, it must learn to refuse such a database, or it would open it
-  without a word.
-
-## Decided
-
-- Everyone has their own database, feeds, sections and settings.
-- Muted and watched words, language of the AI's texts, country and city are each reader's own.
-- The owner chooses who may use the server's AI key and up to how much. Readers can also use their own key, or none.
-
-## Decisions to confirm
-
-1. **Readers' AI limits come on top of the owner's budget**, not out of it.
-2. **There is one administrator, the owner.** The household's version allows several.
-3. **The proxy header (step 7) waits** until accounts have been out for a release. A mistake there lets anyone in, but
-   the household signs in this way and can't switch over without it.
-4. **A reader away for 7 days isn't scored** until they return, the owner always is.
+- More than one admin, public sign-up, email
+- Sign-in through a proxy, and moving the household's database over (see "Still to decide"). Their database layout is
+  numbered 22. Before NewsNest's own gets to 20, it must learn to refuse such a database
+- Translating the interface
