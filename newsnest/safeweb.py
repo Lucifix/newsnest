@@ -134,8 +134,15 @@ class SafeClient(httpx.Client):
         pool._network_backend = _Backend(self._clock, public_only=not proxied)
 
     def _check_proxied(self, request: httpx.Request) -> None:
-        if self._transport_for_url(request.url) is not self._transport and not _name_is_public(request.url):
-            raise httpx.ConnectError(f"{request.url.host} is not on the public internet", request=request)
+        if self._transport_for_url(request.url) is self._transport:
+            return   # not through a proxy: the connection itself is checked
+        host, port = request.url.host, request.url.port or (443 if request.url.scheme == "https" else 80)
+        try:
+            public = resolves_public(host, port)
+        except (OSError, UnicodeError):
+            raise httpx.ConnectError(f"{host} can't be looked up from here", request=request) from None
+        if not public:
+            raise httpx.ConnectError(f"{host} is not on the public internet", request=request)
 
     def send(self, request: httpx.Request, *, stream: bool = False, **kwargs) -> httpx.Response:
         """With stream=True the caller limits the size while reading; the time limit still holds."""
@@ -160,10 +167,3 @@ def _drop_redirect_body(response: httpx.Response) -> None:
     if response.has_redirect_location:
         response.close()
         response._content = b""
-
-
-def _name_is_public(url: httpx.URL) -> bool:
-    try:
-        return resolves_public(url.host, url.port or (443 if url.scheme == "https" else 80))
-    except (OSError, UnicodeError):
-        return False

@@ -90,8 +90,32 @@ longer be reached on `8080`.
 
 ## Outside your home network
 
-The login is a single shared password over plain HTTP, which is fine on your home network. If you expose
-NewsNest to the internet, put it behind an HTTPS reverse proxy.
+Passwords are sent over plain HTTP, which is fine on your home network. If you expose NewsNest to the internet,
+put it behind an HTTPS reverse proxy.
+
+## Several users
+
+One NewsNest can serve a household. In **Settings → Users** you, the owner, add people with a name and a
+password. Everyone gets their own feeds, interests, ratings, saved stories and settings, and nobody sees anyone
+else's. As long as you add nobody, nothing changes.
+
+- **Logging in:** they type their name and password. You leave the name empty and use `NEWSNEST_PASSWORD`, as
+  before. NewsNest sends no email: if someone forgets their password, you set a new one in **Settings → Users**.
+- **AI:** each user can add their own Claude or OpenAI key in **Settings → AI key**, with their own daily limit.
+  Yours is never used for them. Without a key they see the newest stories first.
+- **Your home network:** other users can only add addresses on the public internet, not your router or a server at
+  home. A device at home that has a public IPv6 address can't be told apart from the internet, so protect it with a
+  password. Your own feeds may still point at home servers.
+- **Behind an outgoing proxy** (`HTTPS_PROXY`), NewsNest must still be able to look up names itself, or other
+  users' feeds are refused.
+- **Limits:** other users can have 100 feeds each, fetched every 30 minutes at most. Everyone's requests come from
+  your address, so a site can turn you away because of someone else's feeds.
+- **Privacy:** you run the server, so you can open everyone's files on it, their AI key too.
+- **Disk:** each user has a database as big as yours would be: about 100 MB for 50,000 stories, and up to four
+  times that with the copies made before upgrades.
+
+Their files are in `users/` in your config and data folders. Names, passwords (hashed) and AI keys are in
+`accounts.db` in the data folder.
 
 ## Install it as an app on your phone
 
@@ -113,6 +137,17 @@ not include.
 With Docker volumes (the Quick start snippet), copy it in while the container is stopped:
 `docker cp backup.db newsnest:/data/newsnest.db`.
 
+**With several users:** **Download everything** on the same page gives you, the owner, one `.zip` with all databases,
+settings and interests. It holds what everyone reads, so keep it safe. AI keys and logins are left out: after a
+restore, everyone logs in again and adds their key again.
+
+- **Restore everything:** stop the container, unpack the `.zip`, and put its `config` and `data` folders in place of
+  yours. Remove `newsnest.db-wal` and `newsnest.db-shm` files that were there before.
+- **Restore one user:** stop the container and put back only `config/users/<id>` and `data/users/<id>`. The user must
+  still be in **Settings → Users**. The folder's `<id>` is in the address of the buttons there.
+
+Your own copy of the data folder does hold the AI keys, in `accounts.db`.
+
 **Automatic backups before upgrades:** when a new release changes the database layout, NewsNest first
 copies the database to `backups/` in your data folder (for example
 `backups/newsnest-20261107-093000-v16.db`, where `v16` is the layout it had). It keeps the three newest
@@ -129,6 +164,9 @@ layout, which older releases don't understand. To go back:
    remove the newer keys by hand.
 3. If the database was upgraded, put the matching copy from `backups/` back as `newsnest.db`.
 4. Start the older release.
+
+A release from before **Settings → Users** ignores the other users: you can log in as before, and they can't until
+you update again. Nothing of theirs is lost.
 
 If you start an older release on a database a newer one has already upgraded, NewsNest refuses to start
 and says so in the log, rather than running on a layout it doesn't know.

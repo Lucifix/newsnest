@@ -81,6 +81,7 @@ install.
 
 - A front page on laptops and desktops: your top story large, then Top stories and a block per category
 - An installable web app with light and dark themes, password-protected, with a one-click database backup
+- Several users on one install, each with their own feeds, interests and AI key
 - Keyword **watches** that always surface a topic, plus mute and must-show keyword filters
 - Full-text **search**, **saved** stories, a **read** history and a day-by-day **archive**
 - A status page and a `/health` endpoint that report feeds that fail or go silent
@@ -153,7 +154,7 @@ Everything else is in **Settings**, or in the files in `config/`: see
 [Configuring NewsNest](docs/configuration.md).
 
 > [!NOTE]
-> The login is a single shared password over plain HTTP, which is fine on your home network. If you
+> Passwords are sent over plain HTTP, which is fine on your home network. If you
 > expose NewsNest to the internet, put it behind an HTTPS reverse proxy.
 
 ## How it works

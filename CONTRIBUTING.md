@@ -64,6 +64,7 @@ the last two weeks).
 ```
 newsnest/
   web.py            FastAPI app: pages, settings, login, JSON endpoints
+  accounts.py       users other than the owner: names, passwords, logins, AI keys
   users.py          who the code is working for: their config folder and database
   runner.py         the 60-second loop: fetch due sources, then the AI steps
   turn.py           how long one user's turn of that loop may take

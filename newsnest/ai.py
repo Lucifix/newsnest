@@ -189,7 +189,7 @@ def _own_key(tier: str) -> tuple[ProviderCfg, dict]:
     except accounts.AccountsUnavailable as e:
         raise AIUnavailable("your AI key can't be read") from e
     if own is None:
-        raise NoKey("you haven't added an AI key")
+        raise NoKey("add your AI key first, in Settings → AI key")
     options = {"api_key": own.key, "base_url": SERVICES[own.provider].base_url, "max_retries": 0,
                "timeout": USER_TIMEOUT[tier]}
     if own.provider == "openai":
