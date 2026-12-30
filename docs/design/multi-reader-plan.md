@@ -145,8 +145,7 @@ can't log in and the owner carries on.
 - An unknown name gives the same answer, after the same time, as a wrong password.
 - Don't compare `Origin` with `Host`: that can lock people out behind some reverse proxies. `SameSite=Lax` stays.
 
-**Who may do what.** Almost everything belongs to the user. Only these are for the owner: Settings → Users, the full
-backup, `/docs`, `/redoc` and `/openapi.json`. A test lists all routes and fails for one nobody has marked as public,
+**Who may do what.** Almost everything belongs to the user. Only these are for the owner: Settings → Users, `/docs`, `/redoc` and `/openapi.json`. A test lists all routes and fails for one nobody has marked as public,
 user or owner.
 
 **Two people on one browser.** Only when there are users:
@@ -182,10 +181,9 @@ user or owner.
 - The owner's database is updated at startup, as today. Each user's is updated at the start of their turn. Until then
   they see a short "updating" page. If it fails, only that user is locked out, with a message.
 - **Download database backup** stays, and gives each person their own database.
-- With users, the owner also gets **Download everything**: one file with all databases, all config folders and
-  `accounts.db`, without AI keys and logins. It does contain everyone's reading and the password hashes. Check free
-  space first and clean up afterwards.
-- `docs/install.md` explains restoring everything and restoring one user. AI keys must be entered again.
+- The owner gets no download of everyone's news: reading what others read must not be one click away. Backing up the
+  whole server means copying the `config` and `data` folders while the container is stopped. `docs/install.md` explains
+  that, and restoring one user.
 - The automatic copies of `accounts.db` in `backups/` do contain the keys. Say so.
 
 ### 3d. Settings → Users
@@ -195,7 +193,7 @@ user or owner.
   their other logins.
 - NewsNest sends no mail, so a forgotten password is reset by the owner.
 - Removing asks for the name, ends the logins, waits for a running turn to stop, then deletes both folders and the
-  account. The page offers that user's backup first.
+  account. The page says that they can download their own news first.
 - The page says that the owner can open every user's files.
 - Update `docs/install.md` ("a single shared password"), `docs/configuration.md` and the README. Switch the page off in
   the demo.
