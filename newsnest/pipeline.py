@@ -12,6 +12,10 @@ from newsnest.models import FetchResult, FetchStatus, Item
 from newsnest.grouping import StoryIndex, new_story, touch_story
 from newsnest.textmatch import normalize_url, title_tokens
 from newsnest.watches import Prefilter
+from newsnest.users import is_owner
+
+USER_POLL_MINUTES = 30   # everyone's requests come from the owner's address: the others' feeds are asked less often
+
 
 def ingest(conn: sqlite3.Connection, source: Source, items: list[Item], prefilter: Prefilter,
            now: datetime) -> list[int]:
@@ -48,6 +52,12 @@ def ingest(conn: sqlite3.Connection, source: Source, items: list[Item], prefilte
             index.add(story, source.id, ts, frozenset(tokens))
             new_ids.append(item_id)
     return new_ids
+
+
+def poll_minutes(source: Source, cfg: Config) -> int:
+    """How often this feed is fetched for the current user."""
+    minutes = cfg.poll_minutes(source.category)
+    return minutes if is_owner() else max(minutes, USER_POLL_MINUTES)
 
 
 def record_run(conn: sqlite3.Connection, source: Source, result: FetchResult, new_count: int,
@@ -103,7 +113,7 @@ def source_health(source: Source, state: sqlite3.Row | None, cfg: Config, now: d
     if fails >= 2:
         return Health("failing", f"{fails} failed runs in a row: {state['last_error']}")
     last_run = parse_iso(state["last_run"])
-    interval = cfg.poll_minutes(source.category)
+    interval = poll_minutes(source, cfg)
     if now - last_run > timedelta(minutes=interval * 3):
         return Health("failing", f"not fetched since {last_run:%Y-%m-%d %H:%M} UTC (scheduler stalled?)")
     nonempty = parse_iso(state["last_nonempty"])

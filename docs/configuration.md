@@ -22,6 +22,9 @@ On first start NewsNest copies the starter config from [`config.example/`](../co
 international news and tech feeds, no local ones, no region and the time zone `UTC`. Set where you live
 in **Settings → General** (country, city, time zone), and NewsNest offers your country's local pack.
 
+Other users (**Settings → Users**) have the same three files of their own, in `config/users/<id>/`. Their
+`config.yaml` can't choose an AI server: they use Claude or OpenAI with the key they add in **Settings → AI key**.
+
 Environment variables (password, API keys, ports, folders) are listed in
 [Installing NewsNest](install.md#settings-in-env).
 

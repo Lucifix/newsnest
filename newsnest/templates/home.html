@@ -88,11 +88,19 @@
 
 {% if not feed.profile %}
 <div class="callout invite">
+  {% if needs_key %}
+  <div>
+    <h2>Let the AI sort your news</h2>
+    <p>Add your own Claude or OpenAI key, and NewsNest ranks stories by your interests and writes key points. Without one you see the newest first.</p>
+  </div>
+  <a class="button" href="/settings/ai">Add my AI key</a>
+  {% else %}
   <div>
     <h2>Teach NewsNest what you care about</h2>
     <p>Rate about 30 headlines and the AI drafts your interest profile. Until then the feed is ordered by freshness only.</p>
   </div>
   <a class="button" href="/profile">Set up my profile</a>
+  {% endif %}
 </div>
 {% endif %}
 

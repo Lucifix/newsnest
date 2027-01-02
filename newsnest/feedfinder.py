@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import calendar
 import io
-import ipaddress
 import re
 import socket
 import time
@@ -27,6 +26,7 @@ from selectolax.lexbor import LexborHTMLParser
 
 from newsnest.config import Config
 from newsnest.fetchers.base import html_to_text, is_challenge_page
+from newsnest.safeweb import SafeClient, resolves_public
 from newsnest.textmatch import normalize_url
 
 MAX_BYTES = 3_000_000
@@ -59,7 +59,7 @@ class FoundFeed:
 
 
 def finder_client(cfg: Config) -> httpx.Client:
-    return httpx.Client(
+    return SafeClient(
         follow_redirects=True, max_redirects=5, timeout=TIMEOUT,
         headers={"User-Agent": cfg.http.user_agent,
                  "Accept": "application/rss+xml, application/atom+xml, application/xml;q=0.9, text/html;q=0.8, */*;q=0.5"},
@@ -78,17 +78,6 @@ def public_https_only(request: httpx.Request) -> None:
         raise FinderError(f"{host} doesn't exist") from None
     if not public:
         raise FinderError(f"{host} is not on the public internet")
-
-
-def resolves_public(host: str, port: int) -> bool:
-    """Every address the host resolves to is on the public internet. Raises socket.gaierror when it doesn't resolve."""
-    for info in socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP):
-        ip = ipaddress.ip_address(info[4][0])
-        if ip.version == 6 and ip.ipv4_mapped:
-            ip = ip.ipv4_mapped
-        if not ip.is_global:
-            return False
-    return True
 
 
 def normalize_address(address: str) -> str:

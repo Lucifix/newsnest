@@ -16,7 +16,6 @@ and ICO are kept, recognised from their bytes; SVG is never stored (it can carry
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import logging
 import sqlite3
 import struct
@@ -31,8 +30,8 @@ from selectolax.lexbor import LexborHTMLParser
 
 from newsnest.config import Source
 from newsnest.db import dumps, iso, loads, parse_iso, transaction
-from newsnest.feedfinder import resolves_public
 from newsnest.models import FeedMeta
+from newsnest.safeweb import is_public, resolves_public
 
 log = logging.getLogger(__name__)
 
@@ -184,7 +183,7 @@ def fetchable(url: str) -> bool:
     if host == "localhost" or host.endswith((".localhost", ".local", ".lan", ".internal", ".home.arpa")):
         return False
     try:
-        return ipaddress.ip_address(host).is_global
+        return is_public(host)
     except ValueError:
         pass
     # A public-looking name can still point at the home network: what it resolves to decides

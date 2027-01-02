@@ -1,0 +1,35 @@
+{% extends "_settings_layout.html" %}
+{% from "_settings_ui.html" import group, expand, chevron %}
+{% block stitle %}Users{% endblock %}
+{% block sintro %}<p class="sub">Everyone has their own feeds, interests, ratings and settings. Nobody sees anyone else's.</p>{% endblock %}
+{% block page %}
+{% if accounts_error %}<p class="callout error">{{ accounts_error }}</p>{% else %}
+{% call group() %}
+  {% call expand('Add a user…', open=adding) %}
+  <form method="post" action="/settings/users/add" class="sform">
+    <label>Name <input name="name" required maxlength="40" value="{{ typed_name }}" autocomplete="off" autocapitalize="words"></label>
+    <label>Password <input type="password" name="password" required minlength="{{ password_min }}" autocomplete="new-password"></label>
+    <p class="muted small">At least {{ password_min }} characters. They can change it themselves. They start with the standard feeds. For scores and key
+      points they add their own AI key: yours is never used for them.</p>
+    <button class="button" type="submit">Add user</button>
+  </form>
+  {% endcall %}
+{% endcall %}
+{% call group('Everyone · ' ~ (people|length + 1)) %}
+  <div class="srow">
+    <span class="savatar" aria-hidden="true">{{ initials('admin') }}</span>
+    <span class="srow-main"><span class="srow-title">admin</span><span class="srow-sub">You, the owner</span></span>
+  </div>
+  {% for a in people %}
+  <a class="srow" href="/settings/users/{{ a.id }}">
+    <span class="savatar" aria-hidden="true">{{ initials(a.name) }}</span>
+    <span class="srow-main"><span class="srow-title">{{ a.name }}</span>
+      <span class="srow-sub">{{ 'Last here ' ~ ago(a.last_seen_at) if a.last_seen_at else 'Not logged in yet' }}</span></span>
+    <span class="srow-end">{{ chevron() }}</span>
+  </a>
+  {% endfor %}
+{% endcall %}
+<p class="sgroup-foot spage-foot">{% if people %}You log in with the name <strong>admin</strong> and your password as before.{% else %}Once you add someone, the login page asks for a name. Yours is <strong>admin</strong>, with your password as before.{% endif %}
+  You run the server, so you can open everyone's files on it, their AI key too.</p>
+{% endif %}
+{% endblock %}

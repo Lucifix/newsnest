@@ -20,6 +20,7 @@ from newsnest.fetchers import build_registry
 from newsnest.fetchers.base import FetchContext, make_client, run_fetch
 from newsnest.models import FetchResult, FetchStatus
 from newsnest.watches import WatchMatcher
+from newsnest.users import OWNER, acting_as
 
 _ICON = {FetchStatus.OK: "✅", FetchStatus.EMPTY: "⚪", FetchStatus.NOT_IMPLEMENTED: "⏸️"}
 
@@ -88,8 +89,9 @@ def main() -> int:
     args = ap.parse_args()
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
 
-    ensure_dirs()
-    loaded = load_config(config_dir())
+    with acting_as(OWNER):
+        ensure_dirs()
+        loaded = load_config(config_dir())
     if loaded.errors:
         print("Config errors:\n" + "\n".join(f"  - {e}" for e in loaded.errors), file=sys.stderr)
         return 2

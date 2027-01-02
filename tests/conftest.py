@@ -8,6 +8,20 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 
 
+@pytest.fixture(autouse=True)
+def as_owner(request):
+    """Tests act as the owner, except tests marked with @pytest.mark.no_user."""
+    from newsnest import accounts
+    from newsnest.users import OWNER, acting_as
+    for remembered in (accounts._prepared, accounts._failed, accounts._tries._seen):   # of another test's folders
+        remembered.clear()
+    if "no_user" in request.keywords:
+        yield
+        return
+    with acting_as(OWNER):
+        yield
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     """Isolated config + data folders seeded from config.example/."""

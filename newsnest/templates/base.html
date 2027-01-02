@@ -19,7 +19,7 @@
 <link rel="stylesheet" href="/static/app.css?v={{ asset_version }}">
 <script src="/static/app.js?v={{ asset_version }}" defer></script>
 </head>
-<body class="{% block body_class %}{% endblock %}" data-auto-read="{{ 1 if cfg and cfg.feed.auto_read_on_scroll else 0 }}" data-tab="{{ feed.tab if feed is defined and request.url.path == '/' else '' }}">
+<body class="{% block body_class %}{% endblock %}" data-auto-read="{{ 1 if cfg and cfg.feed.auto_read_on_scroll else 0 }}" data-tab="{{ feed.tab if feed is defined and request.url.path == '/' else '' }}"{% if not is_owner %} data-user="{{ user.id }}"{% endif %}>
 {% set path = request.url.path %}
 {# The dock, like Apple News: For you, the sections that are tabs, and search. A chip or category inside a tab
    lights its tab (feed.tab), other pages light none. News holds Local and World as chips. #}

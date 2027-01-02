@@ -26,10 +26,12 @@ import httpx
 
 from newsnest.config import LEGACY_SECTIONS, NEWS, WORLD, Config, Source, slugify
 from newsnest.db import dumps, iso, parse_iso, session, utcnow
+from newsnest.fetchers.base import web_client
 from newsnest.levels import load_levels
 from newsnest.scoring import final_score
 from newsnest.sections import section_keys
 from newsnest.textmatch import fold, normalize_url
+from newsnest.users import MAX_FEEDS, PerUser, is_owner, start_thread
 
 log = logging.getLogger(__name__)
 
@@ -151,7 +153,11 @@ def add_candidates(conn: sqlite3.Connection, cfg: Config, feeds: list[OpmlFeed],
     taken = {r["source_id"] for r in conn.execute("SELECT source_id FROM candidates")} | {f.id for f in cfg.feeds}
     keys = section_keys(cfg)
     added = 0
+    room = None if is_owner() else MAX_FEEDS - len(cfg.feeds) - len(cfg.github_releases.repos) - conn.execute(
+        "SELECT COUNT(*) FROM candidates WHERE status IN ('candidate', 'checking')").fetchone()[0]
     for f in feeds:
+        if room is not None and added >= room:
+            break
         if _key(f.url) in known:
             continue
         if f.category not in keys:   # a section the reader doesn't have (an OPML file's tech folder, say)
@@ -168,17 +174,32 @@ def add_candidates(conn: sqlite3.Connection, cfg: Config, feeds: list[OpmlFeed],
     return added
 
 
-_check_lock = threading.Lock()
+_check_locks = PerUser(threading.Lock)
 
 
 def check_pending(cfg: Config, client: httpx.Client | None = None) -> dict:
-    """Check every queued candidate, spacing requests to the same host. Safe to call from a thread."""
-    if not _check_lock.acquire(blocking=False):
-        return {"skipped": "a check is already running"}
-    own = client is None
-    client = client or httpx.Client(follow_redirects=True, timeout=cfg.http.timeout_seconds,
-                                    headers={"User-Agent": cfg.http.user_agent})
+    """Check every queued candidate, spacing requests to the same host. Safe to call from a thread.
+    Feeds queued while a check runs are picked up by that one."""
+    lock = _check_locks.get()
     done = {"candidate": 0, "rejected": 0}
+    while True:
+        if not lock.acquire(blocking=False):
+            return done if any(done.values()) else {"skipped": "a check is already running"}
+        try:
+            _check_queued(cfg, client, done)
+        finally:
+            lock.release()
+        # Look again only after letting go of the lock: a feed queued before that found the check running and
+        # left it to us, one queued after starts its own check
+        with session() as conn:
+            if not conn.execute("SELECT 1 FROM candidates WHERE status = 'checking' LIMIT 1").fetchone():
+                return done
+
+
+def _check_queued(cfg: Config, client: httpx.Client | None, done: dict) -> None:
+    own = client is None
+    client = client or web_client(follow_redirects=True, timeout=cfg.http.timeout_seconds,
+                                  headers={"User-Agent": cfg.http.user_agent})
     try:
         with session() as conn:
             rows = conn.execute("SELECT * FROM candidates WHERE status = 'checking' ORDER BY id").fetchall()
@@ -199,12 +220,10 @@ def check_pending(cfg: Config, client: httpx.Client | None = None) -> dict:
     finally:
         if own:
             client.close()
-        _check_lock.release()
-    return done
 
 
 def start_check_thread(cfg: Config) -> None:
-    threading.Thread(target=check_pending, args=(cfg,), daemon=True, name="feed-check").start()
+    start_thread(check_pending, cfg, name="feed-check")
 
 
 def discovery_sources(conn: sqlite3.Connection, cfg: Config) -> list[Source]:

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from asyncio import Semaphore
+from collections import defaultdict
 import hmac
 from html import escape as html_escape
 from urllib.parse import quote, urlencode, urlsplit
@@ -24,8 +26,9 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.background import BackgroundTask
 
+from newsnest import accounts
 from newsnest import REPO_URL, WEBSITE_URL, __version__, catalog, eggs, icons
-from newsnest.ai import AIClient, AIError, BudgetExceeded, ai_setup, spent_today
+from newsnest.ai import AIClient, AIError, BudgetExceeded, SERVICES, ai_setup, check_key, spent_today
 from newsnest.bootstrap import config_dir, env
 from newsnest.calibration import calibration_data, subscore_labels
 from newsnest.config import ICONS, MAX_TABS, NEWS, WORLD, Config, LoadedConfig, load_config, slugify
@@ -47,11 +50,13 @@ from newsnest.missed import handle_missed
 from newsnest.profile import PROFILE_FILES, profile_exists, read_profile, strip_comments, write_profile
 from newsnest.packs import LIFESTYLE_INTEREST, LIFESTYLE_PACK, LOCAL_PACKS, add_interest, add_pack, missing_from, pack_for
 from newsnest.profile_ai import draft_profile
+from newsnest.safeweb import MAX_BYTES
 from newsnest.scoring import carry_interest_labels
 from newsnest.sections import Tab, dock_tabs, foreign_local, move_section, refile_items, section_keys, section_labels
 from newsnest.status import collect_status
 from newsnest.summaries import key_points, summarize_on_demand
 from newsnest.textmatch import normalize_url
+from newsnest.users import OWNER, acting_as, current_user, is_owner, start_thread
 
 log = logging.getLogger(__name__)
 HERE = Path(__file__).parent
@@ -60,15 +65,21 @@ templates = Jinja2Templates(directory=HERE / "templates")
 ASSET_VERSION = hashlib.sha1(b"".join((HERE / "static" / f).read_bytes() for f in ("app.css", "app.js"))).hexdigest()[:10]
 
 
+def _scheduler_on() -> bool:
+    return (env("SCHEDULER", "on") or "on").lower() not in ("off", "0", "false")
+
+
 def _start_scheduler():
-    if (env("SCHEDULER", "on") or "on").lower() in ("off", "0", "false"):
+    if not _scheduler_on():
         log.info("scheduler disabled by NEWSNEST_SCHEDULER")
         return None
     from apscheduler.schedulers.background import BackgroundScheduler
-    from newsnest.runner import tick
+    from newsnest.runner import others_tick, owner_tick
     scheduler = BackgroundScheduler(timezone="UTC")
-    scheduler.add_job(tick, "interval", seconds=60, next_run_time=datetime.now(ZoneInfo("UTC")) + timedelta(seconds=5),
+    scheduler.add_job(owner_tick, "interval", seconds=60, next_run_time=datetime.now(ZoneInfo("UTC")) + timedelta(seconds=5),
                       max_instances=1, coalesce=True, id="tick")
+    scheduler.add_job(others_tick, "interval", seconds=60, next_run_time=datetime.now(ZoneInfo("UTC")) + timedelta(seconds=35),
+                      max_instances=1, coalesce=True, id="others")
     scheduler.start()
     return scheduler
 
@@ -93,9 +104,10 @@ def _move_section(old: str, new: str) -> int:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    with session() as conn:
-        migrate(conn)
-    _refile()
+    with acting_as(OWNER):   # ends before the first request: each of those says who it is for
+        with session() as conn:
+            migrate(conn)
+        _refile()
     scheduler = _start_scheduler()
     yield
     if scheduler:
@@ -163,13 +175,71 @@ def request_authorized(request: Request) -> bool:
     return bool(password) and hmac.compare_digest(cookie, _session_token(password))
 
 
+# Everything else shows and changes only the files of whoever asks. A new page about the server itself goes here
+OWNER_PATHS = ("/settings/users", "/docs", "/redoc", "/openapi.json")
+
+
+def owner_only(path: str) -> bool:
+    return any(path == p or path.startswith(p + "/") for p in OWNER_PATHS)
+
+
+def _wants_page(request: Request) -> bool:
+    return request.method in ("GET", "HEAD") and "application/json" not in request.headers.get("accept", "") \
+        and not request.scope["path"].startswith(("/api/", "/feed/"))
+
+
+def _trouble(request: Request, title: str, text: str) -> Response:
+    if not _wants_page(request):
+        return JSONResponse({"error": text}, status_code=503)
+    return HTMLResponse(MESSAGE_PAGE.format(title=html_escape(title), text=html_escape(text)), status_code=503)
+
+
+# The app answers about 40 requests at once. Without a limit, one user with many slow ones open (key points, Missed
+# this) would keep everyone else's pages waiting, the owner's too. More than this wait their turn
+AT_ONCE, OTHERS_AT_ONCE = 6, 24
+_slots: defaultdict[str, Semaphore] = defaultdict(lambda: Semaphore(AT_ONCE))
+_others_slots = Semaphore(OTHERS_AT_ONCE)
+
+
+async def _other_user(request: Request, call_next) -> Response | None:
+    """The answer for someone who isn't the owner, or None when they aren't logged in. Their login and their database
+    are read in worker threads: here it would hold up everyone's requests."""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token or not _password() or not accounts.in_use():
+        return None
+    try:
+        user = await asyncio.to_thread(accounts.user_of, token)
+        if user is None:
+            return None
+        if owner_only(request.scope["path"]):
+            # Nothing for them here, and nothing to say about it. Mostly they came by accident: a page the owner had open
+            return RedirectResponse("/", status_code=303) if _wants_page(request) else \
+                JSONResponse({"detail": "Not Found"}, status_code=404)
+        async with _slots[user.id], _others_slots:
+            with acting_as(user):
+                await asyncio.to_thread(accounts.prepare)
+                return await call_next(request)
+    except accounts.AccountsUnavailable as e:
+        log.error("%s", e)
+        return _trouble(request, "Logins can't be read",
+                        "Only the owner can log in right now. Ask them to look at the log of NewsNest.")
+    except accounts.NotReady:
+        return _trouble(request, "Your news can't be opened",
+                        "Something is wrong with your database. Ask the owner to look at the log of NewsNest.")
+
+
 @app.middleware("http")
 async def require_login(request: Request, call_next):
     # The path the router dispatches on. Not request.url.path: that is rebuilt from the Host header,
     # so "Host: x/login?" would make every URL look like /login and skip the password.
     path = request.scope["path"]
-    if path in PUBLIC_PATHS or path.startswith("/static/") or request_authorized(request):
+    if path == "/health" or request_authorized(request):   # the health check is about the owner's news
+        with acting_as(OWNER):
+            return await call_next(request)
+    if path in PUBLIC_PATHS or path.startswith("/static/"):   # nobody's files: these work without a user
         return await call_next(request)
+    if (response := await _other_user(request, call_next)) is not None:
+        return response
     if not _password():
         return HTMLResponse("<h1>NewsNest is locked</h1><p>Set the NEWSNEST_PASSWORD environment variable "
                             "(Portainer stack → Environment) and redeploy.</p>", status_code=503)
@@ -179,19 +249,46 @@ async def require_login(request: Request, call_next):
     return RedirectResponse(f"/login?next={quote(path)}", status_code=303)
 
 
-LOGIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">
-<title>Log in · NewsNest</title><link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
-<style>body{{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;font:16px/1.5 system-ui,sans-serif;
+LOGO = """<svg viewBox="0 0 32 32" width="40" height="40" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#0a0a0c"/><g fill="none" stroke="#f4f4f6" stroke-width="3.6" stroke-linecap="round" transform="translate(16 16) scale(.8) translate(-16 -16)"><path d="M8.8 13.6A9.6 9.6 0 0 1 18.4 23.2"/><path d="M8.8 6.4A16.8 16.8 0 0 1 25.6 23.2"/></g><circle cx="10.24" cy="21.76" r="3.4" fill="#c6ff3d"/></svg>"""
+PAGE_STYLE = """<style>body{{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;font:16px/1.5 system-ui,sans-serif;
 background:#fff;color:#0a0a0c}}@media(prefers-color-scheme:dark){{body{{background:#0a0a0c;color:#f4f4f6}}
-input{{background:#141418;color:#f4f4f6;border-color:#26262d}}}}form{{width:100%;max-width:320px;display:grid;gap:12px}}
+input{{background:#141418;color:#f4f4f6;border-color:#26262d}}}}form,main{{width:100%;max-width:320px;display:grid;gap:12px}}
 h1{{display:flex;align-items:center;gap:12px;font-size:1.8rem;letter-spacing:-.02em;margin:0}}input{{font:inherit;padding:12px;border:1px solid #e3e3df;border-radius:8px}}
 button{{font:inherit;font-weight:700;padding:12px;border:0;border-radius:6px;background:#ff3da6;color:#0a0a0c}}
-.err{{color:#b3261e;margin:0}}</style></head><body>
-<form method="post" action="/login"><h1><svg viewBox="0 0 32 32" width="40" height="40" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#0a0a0c"/><g fill="none" stroke="#f4f4f6" stroke-width="3.6" stroke-linecap="round" transform="translate(16 16) scale(.8) translate(-16 -16)"><path d="M8.8 13.6A9.6 9.6 0 0 1 18.4 23.2"/><path d="M8.8 6.4A16.8 16.8 0 0 1 25.6 23.2"/></g><circle cx="10.24" cy="21.76" r="3.4" fill="#c6ff3d"/></svg>NewsNest</h1>{error}
-<input type="hidden" name="next" value="{next}">
-<input type="password" name="password" placeholder="Password" autocomplete="current-password" autofocus required>
+.err{{color:#b3261e;margin:0}}a.button{{font-weight:700;padding:12px;border-radius:6px;background:#ff3da6;color:#0a0a0c;text-align:center;text-decoration:none}}
+main p{{margin:0}}main a:not(.button){{color:inherit;text-align:center}}</style>"""
+LOGIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">
+<title>Log in · NewsNest</title>{head}<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
+""" + PAGE_STYLE + """</head><body>
+<form method="post" action="/login"><h1>""" + LOGO + """NewsNest</h1>{error}
+<input type="hidden" name="next" value="{next}">{name}
+<input type="password" name="password" placeholder="Password" autocomplete="current-password" {focus}required>
 <button type="submit">Log in</button></form></body></html>"""
+
+MESSAGE_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">
+<title>NewsNest</title>""" + PAGE_STYLE + """</head><body><main><h1>""" + LOGO + """NewsNest</h1>
+<p><strong>{title}</strong></p><p>{text}</p><a class="button" href="/">Try again</a><a href="/logout">Log out</a></main></body></html>"""
+
+
+# Only when NewsNest has more than one user. What the last person left on this device goes: their pages kept for
+# offline reading, and what app.js remembers. Their cookies go when someone logs in
+NAME_FIELD = """
+<input name="name" value="{value}" placeholder="Name" autocomplete="username" autocapitalize="off"
+ autocorrect="off" spellcheck="false" maxlength="80" {focus}required>"""
+FORGET_SCRIPT = """
+<script>try{localStorage.clear();sessionStorage.clear()}catch{}try{caches.delete("newsnest-pages")}catch{}</script>"""
+DEVICE_COOKIES = ("newsnest_filter", "newsnest_feed", "newsnest_swipe_later")
+USER_COOKIE = "newsnest_user"   # whose device this is now, for app.js: an old tab of someone else reloads itself
+
+
+def _login_page(target: str, error: str = "", name: str = "", status: int = 200) -> HTMLResponse:
+    several = accounts.in_use()
+    return HTMLResponse(LOGIN_PAGE.format(
+        error=f'<p class="err">{html_escape(error)}</p>' if error else "", next=html_escape(target, quote=True),
+        name=NAME_FIELD.format(value=html_escape(name, quote=True), focus="" if name else "autofocus ") if several else "",
+        head=FORGET_SCRIPT if several else "", focus="autofocus " if name or not several else ""), status_code=status)
 
 
 def _safe_next(target: str) -> str:
@@ -208,26 +305,62 @@ def _safe_next(target: str) -> str:
 def login_page(next: str = "/"):
     if not _password():
         return HTMLResponse("<h1>NewsNest is locked</h1><p>Set NEWSNEST_PASSWORD and redeploy.</p>", status_code=503)
-    return HTMLResponse(LOGIN_PAGE.format(error="", next=html_escape(_safe_next(next), quote=True)))
+    return _login_page(_safe_next(next))
 
 
 @app.post("/login")
 async def login(request: Request):
     form = await request.form()
     password, target = _password(), _safe_next(str(form.get("next") or "/"))
+    name = str(form.get("name") or "").strip()
+    if password and accounts.in_use():   # alone, the owner needs no name
+        if not name:
+            return _login_page(target, "Type your name. If you run this NewsNest, it is admin.", status=401)
+        if not accounts.is_owners_name(name):
+            return await _log_in_other(request, name, str(form.get("password") or ""), target)
     # Compared as bytes: compare_digest raises on non-ASCII str, so a password like "šifra" could never log in
     if not password or not hmac.compare_digest(str(form.get("password") or "").encode(), password.encode()):
         await asyncio.sleep(1.5)  # slows down guessing
-        return HTMLResponse(LOGIN_PAGE.format(error='<p class="err">Wrong password.</p>',
-                                              next=html_escape(target, quote=True)), status_code=401)
+        return _login_page(target, "Wrong name or password." if accounts.in_use() else "Wrong password.",
+                           name if accounts.in_use() else "", 401)
+    return _logged_in(request, target, _session_token(password), OWNER.id)
+
+
+async def _log_in_other(request: Request, name: str, password: str, target: str) -> Response:
+    try:
+        found = await asyncio.to_thread(accounts.log_in, name, password, request.client.host if request.client else "")
+    except accounts.Busy:
+        return _login_page(target, "Too many tries. Wait half a minute and try again.", name, 429)
+    except accounts.AccountsUnavailable as e:
+        log.error("%s", e)
+        return _login_page(target, "Only the owner can log in right now.", name, 503)
+    if found is None:
+        await asyncio.sleep(1.5)
+        return _login_page(target, "Wrong name or password.", name, 401)
+    user, token = found
+    return _logged_in(request, target, token, user.id)
+
+
+def _logged_in(request: Request, target: str, token: str, user_id: str) -> Response:
+    if accounts.in_use() and request.cookies.get(USER_COOKIE) != user_id:
+        target = "/"   # someone else was here before: their page isn't where this one wants to go on
     response = RedirectResponse(target, status_code=303)
-    response.set_cookie(SESSION_COOKIE, _session_token(password), max_age=365 * 86400, httponly=True,
+    response.set_cookie(SESSION_COOKIE, token, max_age=accounts.SESSION_DAYS * 86400, httponly=True,
                         samesite="lax", secure=_https(request))
+    if accounts.in_use():
+        response.set_cookie(USER_COOKIE, user_id, max_age=accounts.SESSION_DAYS * 86400, samesite="lax",
+                            secure=_https(request))
+        for cookie in DEVICE_COOKIES:
+            response.delete_cookie(cookie)
     return response
 
 
 @app.get("/logout")
-def logout():
+def logout(request: Request):
+    try:
+        accounts.log_out(request.cookies.get(SESSION_COOKIE, ""))
+    except accounts.AccountsUnavailable as e:   # this device forgets it either way
+        log.error("%s", e)
     response = RedirectResponse("/login", status_code=303)
     response.delete_cookie(SESSION_COOKIE)
     return response
@@ -290,6 +423,11 @@ def icon_lookup(loaded: LoadedConfig):
     return icon
 
 
+def _needs_key() -> bool:
+    """A user without an AI key: pages then don't offer what only the AI can do. The owner's is set on the server."""
+    return not is_owner() and accounts.ai_key() is None
+
+
 def template_helpers(loaded: LoadedConfig) -> dict:
     tz = tz_of(loaded)
 
@@ -300,6 +438,7 @@ def template_helpers(loaded: LoadedConfig) -> dict:
     categories = loaded.config.scoring.categories if loaded.config else []
     return {"cfg": loaded.config, "version": __version__, "repo_url": REPO_URL, "website_url": WEBSITE_URL,
             "bug_url": f"{REPO_URL}/issues/new?template=bug_report.yml&version={__version__}",
+            "user": current_user(), "is_owner": is_owner(), "needs_key": _needs_key(),
             "asset_version": ASSET_VERSION, "localtime": localtime, "ago": ago, "initials": initials,
             "icon": icon_lookup(loaded),
             "key_points": key_points, "section_labels": section_labels(loaded.config), "host": feed_host,
@@ -314,8 +453,13 @@ def template_helpers(loaded: LoadedConfig) -> dict:
 
 def render(request: Request, name: str, conn, loaded: LoadedConfig, **context) -> HTMLResponse:
     status = collect_status(conn, loaded)
-    return templates.TemplateResponse(request, name, {
+    response = templates.TemplateResponse(request, name, {
         **template_helpers(loaded), "banner": status.banner, "status": status, **context})
+    if request.cookies.get(USER_COOKIE, current_user().id) != current_user().id:
+        # Left by someone else, for example while an older release ran: app.js would take this page for theirs
+        response.set_cookie(USER_COOKIE, current_user().id, max_age=accounts.SESSION_DAYS * 86400, samesite="lax",
+                            secure=_https(request))
+    return response
 
 
 def ago(value) -> str:
@@ -563,6 +707,7 @@ SUMMARIZE_MESSAGES = {
     "no_text": "This article has no readable text, so there are no key points.",
     "error": "Could not write key points this time. Try again in a bit.",
     "budget": "Today's AI budget is used up. Raise it in Settings or try tomorrow.",
+    "no_key": "Key points need an AI key. Add yours in Settings → AI key.",
     "unavailable": "The AI is not set up (no API key), so key points are off.",
 }
 
@@ -578,7 +723,7 @@ def summarize(item_id: int, request: Request, lines: int = Form(3), conn=Depends
     except BudgetExceeded:
         status = "budget"
     except AIError:
-        status = "unavailable"
+        status = "unavailable" if is_owner() else "no_key"
     if status == "missing":
         raise HTTPException(404)
     if status == "done":
@@ -777,21 +922,21 @@ def weights_reset(kind: str = Form(""), key: str = Form(""), conn=Depends(get_co
 def status_page(request: Request, conn=Depends(get_conn), loaded: LoadedConfig = Depends(get_loaded)):
     recent = conn.execute("SELECT * FROM fetch_runs WHERE status NOT IN ('ok', 'empty') ORDER BY id DESC LIMIT 20").fetchall()
     calls = conn.execute("SELECT * FROM ai_calls ORDER BY id DESC LIMIT 15").fetchall()
+    run = _manual_runs.get(current_user().id)
     return render(request, "status.html", conn, loaded, page="status", require_cfg=False, recent_errors=recent, ai_calls=calls,
-                  running=_manual_run.is_alive() if _manual_run else False, **settings_context("status", conn, loaded))
+                  running=run is not None and run.is_alive(), **settings_context("status", conn, loaded))
 
 
-_manual_run: threading.Thread | None = None
+_manual_runs: dict[str, threading.Thread] = {}   # by user id
 
 
 @app.post("/api/run")
 def run_now():
     """Fetch everything now (and score), in the background."""
-    global _manual_run
     from newsnest.runner import tick
-    if not (_manual_run and _manual_run.is_alive()):
-        _manual_run = threading.Thread(target=tick, kwargs={"force": True}, daemon=True)
-        _manual_run.start()
+    run = _manual_runs.get(current_user().id)
+    if run is None or not run.is_alive():
+        _manual_runs[current_user().id] = start_thread(tick, force=True)
     return RedirectResponse("/status", status_code=303)
 
 
@@ -1164,6 +1309,161 @@ def database_backup(conn=Depends(get_conn)):
                         headers={"Cache-Control": "no-store"}, background=BackgroundTask(os.unlink, tmp))
 
 
+# --- users: the owner's page, and what everyone else can do with their own account ---
+
+def _to(page: str, **query) -> RedirectResponse:
+    return RedirectResponse(f"/settings/{page}?{urlencode(query)}", status_code=303)
+
+
+BUSY = "too many tries; wait half a minute"
+
+
+@app.get("/settings/users", response_class=HTMLResponse)
+def users_page(request: Request, conn=Depends(get_conn), loaded: LoadedConfig = Depends(get_loaded)):
+    """Who uses this NewsNest, and adding someone. What can be done for one of them is on their own page."""
+    people, problem = [], None
+    try:
+        people = accounts.everyone()
+    except accounts.AccountsUnavailable as e:
+        problem = f"{e}. The others can't log in until this is fixed on the server; your own news is not affected."
+    typed = request.query_params.get("name")   # a refused one comes back, so only the mistake has to be fixed
+    return _settings(request, "users", conn, loaded, people=people, accounts_error=problem, adding=typed is not None or not people,
+                     typed_name=typed or "", password_min=accounts.PASSWORD_MIN, require_cfg=False)
+
+
+@app.get("/settings/users/{user_id}", response_class=HTMLResponse)
+def user_page(user_id: str, request: Request, conn=Depends(get_conn), loaded: LoadedConfig = Depends(get_loaded)):
+    try:
+        account = next((a for a in accounts.everyone() if a.id == user_id), None)
+    except accounts.AccountsUnavailable:   # the list says what is wrong
+        account = None
+    if account is None:   # removed meanwhile
+        return RedirectResponse("/settings/users", status_code=303)
+    return render(request, "settings_user.html", conn, loaded, page="users", root=False, account=account,
+                  size=accounts.folder_size(account.user), password_min=accounts.PASSWORD_MIN, require_cfg=False,
+                  error=request.query_params.get("error"), saved=request.query_params.get("saved"),
+                  **settings_context("users", conn, loaded))
+
+
+@app.post("/settings/users/{rest:path}")
+def users_action(rest: str, name: str = Form(""), password: str = Form("")):
+    """add, or <id>/password, <id>/logout, <id>/remove. Each comes back to the page it was made on."""
+    back, more = "users", {"name": name[:80]}
+    try:
+        if rest == "add":
+            user = accounts.add_user(name, password)
+            if _scheduler_on():   # so there is something to read when they first log in
+                from newsnest.runner import tick
+                with acting_as(user):
+                    start_thread(tick)
+            return _to(back, saved="user_add")
+        user_id, _, action = rest.partition("/")
+        account = next((a for a in accounts.everyone() if a.id == user_id), None)
+        if account is None or action not in ("password", "logout", "remove"):
+            raise HTTPException(404)
+        back, more = "users/" + account.id, {}
+        if action == "password":
+            accounts.set_password(account.user, password)
+        elif action == "logout":
+            accounts.log_out_everywhere(account.user)
+        elif " ".join(name.split()).casefold() != account.name.casefold():
+            raise accounts.AccountError(f"the name you typed isn't {account.name}")
+        else:
+            back = "users"   # their page goes with them
+            accounts.remove_user(account.user)
+        return _to(back, saved="user_" + action)
+    except accounts.Busy:
+        return _to(back, error=BUSY, **more)
+    except (accounts.AccountError, accounts.AccountsUnavailable) as e:
+        return _to(back, error=str(e)[:300], **more)
+
+
+def _not_the_owner() -> None:
+    if is_owner():   # their password and AI key are set on the server
+        raise HTTPException(404)
+
+
+@app.post("/settings/account/password")
+def own_password(request: Request, current: str = Form(""), password: str = Form("")):
+    _not_the_owner()
+    user = current_user()
+    try:
+        if not accounts.password_is(user, current):
+            return _to("app", error="the current password is wrong")
+        accounts.set_password(user, password)
+        response = _to("app", saved="password")
+        response.set_cookie(SESSION_COOKIE, accounts.new_session(user), max_age=accounts.SESSION_DAYS * 86400,   # this device stays
+                            httponly=True, samesite="lax", secure=_https(request))
+        return response
+    except accounts.Busy:
+        return _to("app", error=BUSY)
+    except accounts.AccountError as e:
+        return _to("app", error=str(e))
+
+
+@app.post("/settings/account/logout")
+def own_logout_everywhere():
+    _not_the_owner()
+    accounts.log_out_everywhere(current_user())
+    return RedirectResponse("/login", status_code=303)
+
+
+@app.get("/settings/ai", response_class=HTMLResponse)
+def ai_page(request: Request, conn=Depends(get_conn), loaded: LoadedConfig = Depends(get_loaded)):
+    _not_the_owner()
+    key = accounts.ai_key()
+    options = {}
+    if key and loaded.config:
+        options = {m: f"{m} · ${i:g} / ${o:g}" for m, (i, o) in SERVICES[key.provider].models.items()}
+        for m in (loaded.config.scoring.model, loaded.config.scoring.profile_model):   # set by hand on the server
+            options.setdefault(m, m)
+    return _settings(request, "ai", conn, loaded, ai_key=key, services=SERVICES, model_options=options)
+
+
+@app.post("/settings/ai/{action}")
+def ai_action(action: str, provider: str = Form(""), key: str = Form(""), model: str = Form(""),
+              profile_model: str = Form(""), conn=Depends(get_conn)):
+    """key: check and store it, and start with that service's usual models. models: pick others. remove."""
+    _not_the_owner()
+    try:
+        if action == "key":
+            service = SERVICES.get(provider)
+            if service is None:
+                raise HTTPException(400, "unknown service")
+            key = key.strip()
+            accounts.check_ai_key(key)
+            if problem := check_key(provider, key):
+                return _to("ai", error=problem)
+            old = accounts.ai_key()
+            if old is None or old.provider != provider:   # first, so a key never comes with the other service's models
+                edit_config(lambda data: _write_ai(data, provider, service.scoring, service.profile))
+            accounts.set_ai_key(provider, key)
+        elif action == "models":
+            own = accounts.ai_key()
+            models = SERVICES[own.provider].models if own else {}
+            if own is None or any(m and m not in models for m in (model, profile_model)):
+                raise HTTPException(400, "unknown model")
+            edit_config(lambda data: _write_ai(data, own.provider, model, profile_model))
+        elif action == "remove":
+            accounts.remove_ai_key()
+        else:
+            raise HTTPException(404)
+    except (accounts.AccountError, ConfigEditError) as e:
+        return _to("ai", error=str(e)[:300])
+    for told in ("ai_status", "summaries_retry_at"):   # about the key before
+        set_meta(conn, told, None)
+    return _to("ai", saved="ai_" + action)
+
+
+def _write_ai(data, provider: str, model: str, profile_model: str) -> None:
+    data["ai"] = {"provider": provider}
+    scoring = section_map(data, "scoring")
+    if model:
+        scoring["model"] = model
+    if profile_model:
+        scoring["profile_model"] = profile_model
+
+
 @app.get("/settings/discover/catalog", response_class=HTMLResponse)
 def settings_catalog(request: Request, conn=Depends(get_conn), loaded: LoadedConfig = Depends(get_loaded)):
     """The feed catalog, under Discover. Opening it starts the lookup of the logos it doesn't have yet."""
@@ -1247,7 +1547,9 @@ def _section_page(request: Request, key: str, conn, loaded: LoadedConfig, **extr
 def settings_page(page: str, request: Request, conn=Depends(get_conn), loaded: LoadedConfig = Depends(get_loaded)):
     if page not in SETTINGS_PAGES:
         raise HTTPException(404)
-    return _settings(request, page, conn, loaded, require_cfg=page != "about")  # a broken config is when people need the bug link
+    # On a shared browser: whose settings these are
+    me = "admin" if is_owner() else getattr(accounts.find(current_user()), "name", "") if page == "app" else ""
+    return _settings(request, page, conn, loaded, me=me if accounts.in_use() else "", require_cfg=page != "about")  # a broken config is when people need the bug link
 
 
 def _lines(text: str) -> list[str]:
@@ -1648,7 +1950,10 @@ async def discovery_import(request: Request, loaded: LoadedConfig = Depends(get_
     category = form.get("category") or "world"
     try:
         if upload is not None and getattr(upload, "filename", ""):
-            data = await upload.read()
+            limit = -1 if is_owner() else MAX_BYTES
+            data = await upload.read(limit)
+            if len(data) == limit:
+                raise ValueError("the file is too large")
             origin = upload.filename
         elif url.startswith("https://"):
             # The link is someone else's: https and public hosts only (redirects included), size capped

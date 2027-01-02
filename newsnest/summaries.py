@@ -22,10 +22,11 @@ from typing import Any, Iterator, NamedTuple
 from newsnest.ai import AIClient, AIError, AIUnavailable, BudgetExceeded, parse_json
 from newsnest.config import Config
 from newsnest.db import dumps, get_meta, iso, loads, parse_iso, set_meta, utcnow
-from newsnest.fetchers.base import FetchContext, FetchFailed, http_get, make_client
+from newsnest.fetchers.base import FetchContext, FetchFailed, get_page, make_client
 from newsnest.levels import load_levels
 from newsnest.profile import read_profile, strip_comments
 from newsnest.scoring import final_score
+from newsnest import turn
 
 log = logging.getLogger(__name__)
 
@@ -97,7 +98,7 @@ def extract_article(ctx: FetchContext, url: str) -> Article:
     import trafilatura  # heavy import, only needed here
 
     try:
-        r = http_get(ctx, url)
+        r = get_page(ctx, url)
     except FetchFailed as e:
         return Article(None, str(e), None)
     meta = trafilatura.extract_metadata(r.text)
@@ -234,6 +235,8 @@ def run_summaries(conn: sqlite3.Connection, cfg: Config, ai: AIClient, limit: in
     with make_client(cfg) as client:
         ctx = FetchContext(cfg, client)
         for i, r in enumerate(rows):
+            if turn.over():
+                break
             if i:
                 time.sleep(1)  # polite to publishers
             try:
